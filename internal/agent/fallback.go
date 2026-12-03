@@ -4,11 +4,29 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 type fallbackAgent struct {
 	agents []Agent
+	// reviewer marks an operator's explicit reviewer chain. It advances only
+	// on a quota, authentication or eligibility refusal, and it stays on the
+	// agent it advanced to. identities names its entries in the log, because
+	// two entries can share a harness and differ only by model.
+	reviewer   bool
+	identities []string
+	position   atomic.Int64
+}
+
+// NewReviewerFallback returns an Agent that serves reviews from agents in
+// order. identities[i] names agents[i] in the fallback log.
+func NewReviewerFallback(agents []Agent, identities []string) Agent {
+	return &fallbackAgent{
+		agents:     append([]Agent(nil), agents...),
+		reviewer:   true,
+		identities: append([]string(nil), identities...),
+	}
 }
 
 // NewFallback returns an Agent that tries each agent in order when an
@@ -30,7 +48,7 @@ func (a *fallbackAgent) Name() string {
 	if len(a.agents) == 0 {
 		return ""
 	}
-	return a.agents[0].Name()
+	return a.agents[a.position.Load()].Name()
 }
 
 func (a *fallbackAgent) SupportsSessionResume() bool {
@@ -71,7 +89,8 @@ func (a *fallbackAgent) NeutralizesGateInstructions() bool {
 }
 
 func (a *fallbackAgent) Run(ctx context.Context, opts RunOpts) (*Result, error) {
-	candidates := a.agents
+	start := int(a.position.Load())
+	candidates := a.agents[start:]
 	if opts.Session != nil && opts.Session.ID != "" && opts.Session.Agent != "" {
 		candidates = nil
 		for _, current := range a.agents {
@@ -115,11 +134,24 @@ func (a *fallbackAgent) Run(ctx context.Context, opts RunOpts) (*Result, error) 
 		if context.Cause(ctx) != nil {
 			return nil, err
 		}
-		if i == len(candidates)-1 || !isAgentUnavailableError(err) {
+		if !a.reviewer {
+			if i == len(candidates)-1 || !isAgentUnavailableError(err) {
+				return nil, err
+			}
+			emitAgentFallback(opts, current.Name(), candidates[i+1].Name(), err)
+			continue
+		}
+		if opencodeReplayUnsafe(err) || !isReviewerRefusalError(err) {
 			return nil, err
 		}
-		next := candidates[i+1]
-		emitAgentFallback(opts, current.Name(), next.Name(), err)
+		if i == len(candidates)-1 {
+			return nil, fmt.Errorf("no configured reviewer is left to try: %w", err)
+		}
+		// Concurrent turns may advance the same chain; it only moves forward.
+		to := int64(start + i + 1)
+		for from := a.position.Load(); from < to && !a.position.CompareAndSwap(from, to); from = a.position.Load() {
+		}
+		emitAgentFallback(opts, a.identities[start+i], a.identities[start+i+1], err)
 	}
 	return nil, lastErr
 }

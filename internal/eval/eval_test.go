@@ -830,7 +830,7 @@ func TestParseCandidateRequiresAgentAndModel(t *testing.T) {
 		"claude,model=sonnet,temperature=0",
 		"claude,model=sonnet,effort=turbo",
 		"rovodev,model=x",
-		"antigravity,model=x",
+		"antigravity,model=x,effort=high",
 		"opencode,model=gpt-5",
 		"cursor,model=gpt-5,effort=high",
 		"nope,model=x",

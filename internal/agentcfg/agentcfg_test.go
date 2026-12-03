@@ -37,7 +37,7 @@ func TestNativeArgsMapsEachHarnessToItsOwnSpelling(t *testing.T) {
 // the CLI or silently ignored.
 func TestNativeArgsEmitsNothingForNonArgsHarnesses(t *testing.T) {
 	profile := Profile{Model: "openai/gpt-5", Effort: EffortHigh}
-	for _, name := range []types.AgentName{types.AgentOpenCode, types.AgentRovoDev, types.AgentAntigravity} {
+	for _, name := range []types.AgentName{types.AgentOpenCode, types.AgentRovoDev} {
 		if got := NativeArgs(name, profile, nil); got != nil {
 			t.Errorf("NativeArgs(%s) = %v, want nil", name, got)
 		}
@@ -223,7 +223,6 @@ func TestValidateRefusesUnmappableKnobs(t *testing.T) {
 	}{
 		{types.AgentRovoDev, Profile{Model: "x"}, "cannot express model"},
 		{types.AgentRovoDev, Profile{Effort: EffortHigh}, "cannot express effort"},
-		{types.AgentAntigravity, Profile{Model: "x"}, "cannot express model"},
 		{types.AgentAntigravity, Profile{Effort: EffortHigh}, "cannot express effort"},
 		{types.AgentOpenCode, Profile{Model: "gpt-5"}, "provider/model"},
 		{"nope", Profile{Model: "x"}, "unknown agent"},
@@ -259,7 +258,7 @@ func TestValidateAcceptsExpressibleProfiles(t *testing.T) {
 		{types.AgentCursor, Profile{Model: "gpt-5"}},
 		{types.AgentDevin, Profile{Model: "gpt-6-luna-medium"}},
 		{types.AgentRovoDev, Profile{}},
-		{types.AgentAntigravity, Profile{}},
+		{types.AgentAntigravity, Profile{Model: "gemini-4-neon-medium"}},
 		{"nope", Profile{}},
 	}
 	for _, tt := range tests {

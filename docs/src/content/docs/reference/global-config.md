@@ -285,11 +285,11 @@ How each field maps:
 | `opencode`        | session-message `model` (needs `provider/model`) | session-message `variant`      | provider-specific                                   |
 | `cursor`, `devin`, `acp:*` | `acpx --model`                       | not expressible                   | -                                                   |
 | `rovodev`         | not expressible                               | not expressible                   | -                                                   |
-| `antigravity`     | not expressible                               | not expressible                   | -                                                   |
+| `antigravity`     | `--model <model>`                             | not expressible                   | -                                                   |
 
 `opencode` needs the `provider/model` form (for example `openai/gpt-5`) because its session API takes the provider and the model as separate fields; a bare model name is refused at config load rather than dropped. Both of its knobs travel in the session message, not in the launch command, because `opencode serve` exits with usage on an unknown flag.
 
-`rovodev` and `antigravity` have no mechanism no-mistakes can set - `acli rovodev serve` plus its REST session API take no model parameter, and the `agy` CLI parses flags strictly - so `agent_config` for them is a config error rather than a request that quietly does nothing. Reach for [`agent_args_override`](#agent_args_override) there if your build of the CLI accepts a flag. Reasoning effort is likewise unavailable for ACP targets: no-mistakes drives them through `acpx`, which exposes `--model` but no effort surface. acpx also accepts only the model ids a target advertises over ACP; for `devin` that is a subset of `devin models list`, and [`acp_registry_overrides`](#acp_registry_overrides) is the escape hatch for the rest.
+`rovodev` has no mechanism no-mistakes can set - `acli rovodev serve` plus its REST session API take no model parameter - so `agent_config` for it is a config error rather than a request that quietly does nothing. Reach for [`agent_args_override`](#agent_args_override) there if your build of the CLI accepts a flag. `antigravity` takes a `model` but no `effort`, because its model ids carry their own depth (for example `gemini-4-neon-medium`). Reasoning effort is likewise unavailable for ACP targets: no-mistakes drives them through `acpx`, which exposes `--model` but no effort surface. acpx also accepts only the model ids a target advertises over ACP; for `devin` that is a subset of `devin models list`, and [`acp_registry_overrides`](#acp_registry_overrides) is the escape hatch for the rest.
 
 `agent_config` is global-only. Like `agent_args_override`, it decides which model runs with your credentials, so an `agent_config` block in a repository's `.no-mistakes.yaml` is ignored. For first-class ACP aliases, `cursor` and `acp:cursor` share a profile, as do `devin` and `acp:devin`: the selected spelling's entry wins when both are configured; otherwise the other spelling's entry applies. This also applies to review-agent profiles.
 
@@ -391,6 +391,49 @@ Model and effort are optional and inherit `agent_config` for that harness when
 empty. Nonempty role values override that profile, but native
 `agent_args_override` flags still win. Model availability, credentials, and
 supported effort levels remain the harness/provider's responsibility.
+
+#### Reviewer fallback
+
+Reviewer roles (`reviewer` and `reviewer_after_round`) also accept an ordered
+`fallback` list. Each entry requires `agent` and accepts `model` and `effort`,
+with the same inheritance as the role:
+
+```yaml
+review_agents:
+  reviewer:
+    agent: antigravity
+    model: gemini-4-neon-high
+    fallback:
+      - {agent: claude, model: opus, effort: medium}
+      - {agent: antigravity, model: gemini-4-neon-medium}
+      - {agent: codex, model: gpt-6.2-sol, effort: medium}
+```
+
+A review turn moves to the next entry only when the harness exits, or reports an
+error of its own, with a recognized refusal:
+
+- spent quota or usage limit, such as `Individual quota reached`
+- missing or rejected sign-in, such as `Authentication required`, `401 Unauthorized` or Claude's 401/403 API error
+- failed eligibility check (`Eligibility check failed`)
+
+This includes an `agy` run that exits 0 and reports one of these in its result
+(`antigravity reported error: ...`). Other crashes, launch errors, transient
+failures, invalid review output, timeouts and cancellation do not advance the
+list. An OpenCode turn that ran tools, or whose tool activity is unknown, does
+not advance it either.
+
+The replacement receives the complete review prompt without a session, inside the
+same timeout. Later review turns of the run stay on it. Each reviewer role has
+its own list. If the last entry is also refused, review fails without approval.
+The step log names both entries of each move.
+
+Every entry's harness must be installed, or the run fails at setup. Fixer roles
+reject `fallback`, entries cannot nest `fallback` or set `after_round`, and
+`copilot` is not accepted as an entry. The owner does not allow Copilot as a
+reviewer, so a fallback never moves a review to Copilot. For an `antigravity` entry with its own
+`model`, an `agent_args_override.antigravity` `--model` flag fails the run at
+setup instead of replacing that model; set the model on each entry or in
+`agent_config.antigravity`.
 
 #### Later-round role overrides
 

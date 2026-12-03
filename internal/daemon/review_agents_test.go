@@ -233,3 +233,58 @@ review_agents:
 		}
 	}
 }
+
+func TestPipelineReviewerFallbackRunsAntigravityEntriesWithOwnModels(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell stub")
+	}
+	dir := t.TempDir()
+	// A stand-in agy: the high model is out of quota, the medium one answers.
+	script := `#!/bin/sh
+printf '%s %s\n' "$1" "$2" >> agy-argv.txt
+case "$*" in
+*"--model gemini-4-neon-high"*) echo "error: Individual quota reached." >&2; exit 3 ;;
+esac
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"reviewed"}}'
+`
+	bin := filepath.Join(dir, "agy")
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	load := func(extra string) *config.Config {
+		global, err := config.LoadGlobalFromBytes([]byte(`agent: antigravity
+review_agents:
+  reviewer:
+    agent: antigravity
+    model: gemini-4-neon-high
+    fallback: [{agent: antigravity, model: gemini-4-neon-medium}]
+` + extra))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := config.Merge(global, &config.RepoConfig{})
+		cfg.AgentPathOverride = map[string]string{"antigravity": bin}
+		return cfg
+	}
+	ag, err := newPipelineAgent(context.Background(), load(""), t.TempDir(), fakeLookPath, runenv.Overlay{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ag.Close()
+	result, err := ag.Run(context.Background(), agent.RunOpts{Purpose: "review", Prompt: "hello", CWD: dir})
+	if err != nil || result.Text != "reviewed" {
+		t.Fatalf("result = %+v, error = %v", result, err)
+	}
+	argv, err := os.ReadFile(filepath.Join(dir, "agy-argv.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(argv)); got != "--model gemini-4-neon-high\n--model gemini-4-neon-medium" {
+		t.Fatalf("agy calls = %q", argv)
+	}
+
+	_, err = newPipelineAgent(context.Background(), load("agent_args_override: {antigravity: [--model, gemini-4-neon-high]}\n"), t.TempDir(), fakeLookPath, runenv.Overlay{})
+	if err == nil || !strings.Contains(err.Error(), "agent_args_override.antigravity --model would replace") {
+		t.Fatalf("raw model override error = %v", err)
+	}
+}

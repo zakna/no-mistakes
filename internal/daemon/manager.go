@@ -310,7 +310,7 @@ func newPipelineAgent(ctx context.Context, cfg *config.Config, evidenceRoot stri
 		if !ok {
 			continue
 		}
-		next, err := newConfiguredAgent(ctx, cfg.ForReviewAgent(entry), evidenceRoot, lookPath, environment)
+		next, err := newReviewRoleAgent(ctx, cfg, entry, evidenceRoot, lookPath, environment)
 		if err != nil {
 			_ = primary.Close()
 			for _, existing := range roles {
@@ -332,6 +332,43 @@ func newPipelineAgent(ctx context.Context, cfg *config.Config, evidenceRoot stri
 			LateFrom: cfg.ReviewAgentTakeoverRound(config.RoleFixerAfterRound),
 		},
 	}), nil
+}
+
+// newReviewRoleAgent builds one review_agents role: its agent alone, or the
+// ordered reviewer chain when the entry lists fallbacks.
+func newReviewRoleAgent(ctx context.Context, cfg *config.Config, entry config.ReviewAgent, evidenceRoot string, lookPath func(string) (string, error), environment runenv.Overlay) (agent.Agent, error) {
+	var created []agent.Agent
+	var identities []string
+	fail := func(err error) (agent.Agent, error) {
+		for _, existing := range created {
+			_ = existing.Close()
+		}
+		return nil, err
+	}
+	for _, candidate := range append([]config.ReviewAgent{entry}, entry.Fallback...) {
+		roleConfig := cfg.ForReviewAgent(candidate)
+		// Reviewer entries on agy can differ only by model, so a raw --model
+		// that would replace an entry's own model fails the run instead.
+		model := strings.TrimSpace(candidate.Model)
+		if candidate.Agent == types.AgentAntigravity && model != "" &&
+			len(agentcfg.NativeArgs(candidate.Agent, agentcfg.Profile{Model: model}, roleConfig.AgentArgsFor(candidate.Agent))) == 0 {
+			return fail(fmt.Errorf("agent_args_override.antigravity --model would replace the review_agents model %q; remove that flag and set the model on the review_agents entry or in agent_config.antigravity", model))
+		}
+		next, err := newConfiguredAgent(ctx, roleConfig, evidenceRoot, lookPath, environment)
+		if err != nil {
+			return fail(err)
+		}
+		created = append(created, next)
+		identity := string(candidate.Agent)
+		if configured := roleConfig.AgentProfileFor(candidate.Agent).Model; configured != "" {
+			identity += " (model " + configured + ")"
+		}
+		identities = append(identities, identity)
+	}
+	if len(entry.Fallback) == 0 {
+		return created[0], nil
+	}
+	return agent.NewReviewerFallback(created, identities), nil
 }
 
 func newConfiguredAgent(ctx context.Context, cfg *config.Config, evidenceRoot string, lookPath func(string) (string, error), environment runenv.Overlay) (agent.Agent, error) {
