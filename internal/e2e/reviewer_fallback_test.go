@@ -55,7 +55,6 @@ func readLines(t *testing.T, path string) []string {
 	return strings.Split(strings.TrimRight(string(data), "\n"), "\n")
 }
 
-
 // TestReviewerFallback_AgyQuotaFallsBackToClaudeOpus: the configured agy
 // reviewer exits with "Individual quota reached". The review moves to Claude
 // Opus medium, the run completes, the step log names the move, and the
