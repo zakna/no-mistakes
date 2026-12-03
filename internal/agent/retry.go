@@ -180,6 +180,7 @@ var terminalNeedles = []struct {
 	needle string
 	label  string
 }{
+	{"individual quota reached", "individual quota reached"},
 	{"freeusagelimit", "free usage limit"},
 	{"free usage limit", "free usage limit"},
 	{"free_usage_limit", "free usage limit"},
@@ -215,6 +216,56 @@ func classifyTransient(err error) (string, bool) {
 		return "http " + m, true
 	}
 	return "", false
+}
+
+// reviewerRefusalNeedles are the shapes, beyond terminalNeedles, in which a
+// provider refuses the operator's subscription or account: a spent usage
+// limit, no sign-in, a rejected credential, or a failed eligibility check.
+var reviewerRefusalNeedles = []string{
+	"usage limit reached",
+	"hit your usage limit",
+	"authentication required",
+	"authentication_error",
+	"401 unauthorized",
+	"invalid api key",
+	"please run /login",
+	"oauth token has expired",
+	"eligibility check failed",
+}
+
+// isReviewerRefusalError reports whether a harness exit, or a harness's own
+// reported error, is a quota, authentication or eligibility refusal. Only an
+// explicit reviewer chain advances on it. Other error text, such as model
+// output that quotes one of these phrases, never matches.
+func isReviewerRefusalError(err error) bool {
+	if err == nil || IsStructuredOutputRejected(err) {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var msg string
+	var apiErr *claudeAPIError
+	if errors.As(err, &apiErr) {
+		if apiErr.UsageLimitReached || apiErr.Status == 401 || apiErr.Status == 403 {
+			return true
+		}
+		msg = strings.ToLower(apiErr.Message)
+	} else {
+		msg = strings.ToLower(err.Error())
+		if !strings.Contains(msg, " exited: ") && !strings.Contains(msg, " reported error: ") {
+			return false
+		}
+	}
+	if isTerminalRetryError(msg) {
+		return true
+	}
+	for _, needle := range reviewerRefusalNeedles {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func isTerminalRetryError(msg string) bool {

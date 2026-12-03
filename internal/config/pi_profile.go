@@ -58,7 +58,7 @@ func validatePiProfileAgents(agent types.AgentName, agents []types.AgentName, re
 		}
 	}
 	for _, entry := range reviewAgents {
-		if entry.Agent != types.AgentPi {
+		if entry.Agent != types.AgentPi || slices.ContainsFunc(entry.Fallback, func(f ReviewAgent) bool { return f.Agent != types.AgentPi }) {
 			return fmt.Errorf("Pi run profile conflicts with non-Pi review_agents")
 		}
 	}
