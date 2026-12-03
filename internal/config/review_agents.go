@@ -75,6 +75,7 @@ func validateReviewAgents(roles map[string]ReviewAgent) error {
 			if candidate.AfterRound != nil || len(candidate.Fallback) > 0 {
 				return fmt.Errorf("review_agents.%s.fallback[%d] accepts only agent, model and effort", role, i)
 			}
+			// The owner does not allow Copilot as a reviewer, so a fallback must never move a review to it.
 			if candidate.Agent == types.AgentCopilot {
 				return fmt.Errorf("review_agents.%s.fallback[%d] must not use copilot", role, i)
 			}

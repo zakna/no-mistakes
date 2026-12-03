@@ -429,7 +429,8 @@ The step log names both entries of each move.
 
 Every entry's harness must be installed, or the run fails at setup. Fixer roles
 reject `fallback`, entries cannot nest `fallback` or set `after_round`, and
-`copilot` is not accepted as an entry. For an `antigravity` entry with its own
+`copilot` is not accepted as an entry. The owner does not allow Copilot as a
+reviewer, so a fallback never moves a review to Copilot. For an `antigravity` entry with its own
 `model`, an `agent_args_override.antigravity` `--model` flag fails the run at
 setup instead of replacing that model; set the model on each entry or in
 `agent_config.antigravity`.
