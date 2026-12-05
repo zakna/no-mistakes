@@ -890,3 +890,29 @@ func RunGitDirect(dir string, args ...string) (string, error) {
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
+
+// CommitConflictingBase advances main with an edit to feature.txt, the file
+// every CI fixture's feature commit adds, so a merge of the feature head into
+// the base tip really conflicts. The CI monitor only repairs a forge-reported
+// merge conflict that git merge-tree reproduces, so a fixture that reports
+// CONFLICTING must have one. The commit is pushed to origin when origin is a
+// separate repository, and the worktree returns to the commit it was on.
+func CommitConflictingBase(t *testing.T, dir string) {
+	t.Helper()
+	head := GitCmd(t, dir, "rev-parse", "HEAD")
+	GitCmd(t, dir, "checkout", "main")
+	if err := os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("base rewrote this line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	GitCmd(t, dir, "add", "feature.txt")
+	GitCmd(t, dir, "commit", "-m", "advance base over the feature line")
+	if origin, err := exec.Command("git", "-C", dir, "remote", "get-url", "origin").Output(); err == nil {
+		if o := strings.TrimSpace(string(origin)); o != "" && o != dir {
+			GitCmd(t, dir, "push", "origin", "main")
+		}
+	}
+	GitCmd(t, dir, "checkout", "-")
+	if got := GitCmd(t, dir, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("CommitConflictingBase left the worktree at %s, want %s", got, head)
+	}
+}

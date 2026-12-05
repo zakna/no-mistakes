@@ -159,6 +159,7 @@ func TestCIStep_MergeConflictOnly_AutoFix(t *testing.T) {
 	gitCmd(t, dir, "commit", "-m", "feature")
 	headSHA := gitCmd(t, dir, "rev-parse", "HEAD")
 	gitCmd(t, dir, "push", "origin", "feature")
+	commitConflictingBase(t, dir)
 
 	// All checks pass, but merge conflict
 	checksJSON := `[{"name":"build","state":"SUCCESS","bucket":"pass"},{"name":"test","state":"SUCCESS","bucket":"pass"}]`

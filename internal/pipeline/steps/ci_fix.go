@@ -176,18 +176,41 @@ func (s *CIStep) autoFixCI(sctx *pipeline.StepContext, host scm.Host, pr *scm.PR
 		return ciRepairResult{}, err
 	}
 	defer func() { _ = sctx.DB.SetRunPushActive(sctx.Run.ID, false) }()
-	baseBranch := effectivePRBaseBranch(sctx)
-	if pr != nil && strings.TrimSpace(pr.BaseBranch) != "" {
-		baseBranch = strings.TrimSpace(pr.BaseBranch)
-	}
+	baseBranch := ciConflictBaseBranch(sctx, pr)
 	baseSHA, err := resolveBranchBaseSHA(ctx, sctx, sctx.Run.BaseSHA, baseBranch)
 	if err != nil {
 		return ciRepairResult{}, err
 	}
-	rebaseBaseSHA := resolveRunDefaultBranchTipSHA(ctx, sctx, sctx.Run.BaseSHA, baseBranch)
+	rebaseBaseSHA, baseTipFetched := resolveRunDefaultBranchTip(ctx, sctx, sctx.Run.BaseSHA, baseBranch)
 	promptBaseSHA := baseSHA
 	if mergeConflict {
 		promptBaseSHA = rebaseBaseSHA
+	}
+
+	// A branch that integrates its base by merging (it already carries merge
+	// commits, or rebase.strategy is merge) is repaired the same way: merge the
+	// base into it, never rebase. A rebase would drop those merge commits, so
+	// the repaired head would no longer descend from the reviewed head and the
+	// repair would revalidate from Review; a merge keeps the reviewed head as a
+	// parent, which recordRepair can prove. mergeWithAgent proves the merge
+	// and restores the reviewed head when the resolver does not produce one.
+	if mergeConflict && (mergesMovedBase(sctx) || branchHasMergeCommits(sctx, rebaseBaseSHA, sctx.Run.HeadSHA)) {
+		mergeTarget := rebaseBaseSHA
+		if baseTipFetched {
+			mergeTarget = "origin/" + baseBranch
+		}
+		sctx.Log(fmt.Sprintf("the branch integrates its base by merging; repairing the conflict by merging %s instead of rebasing", mergeTarget))
+		if err := mergeWithAgent(ctx, sctx, mergeTarget); err != nil {
+			return ciRepairResult{}, fmt.Errorf("merge %s into the branch: %w", mergeTarget, err)
+		}
+		mergeConflict = false
+		if len(failingNames) == 0 {
+			repair, err := s.commitRepair(sctx, "", nil)
+			if err == nil && repair.HeadAdvanced {
+				repair.Summary = fmt.Sprintf("merged %s into the branch", mergeTarget)
+			}
+			return repair, err
+		}
 	}
 
 	const maxLogBytes = 32 * 1024

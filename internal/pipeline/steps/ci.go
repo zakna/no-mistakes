@@ -556,7 +556,24 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 			} else {
 				mergeConflict = mergeState.Conflict()
 				mergeabilityKnown = mergeState.Resolved()
-				if !mergeabilityKnown {
+				reproduced, conflictTip := true, ""
+				if mergeConflict {
+					reproduced, conflictTip = forgeConflictReproduced(sctx, pr)
+				}
+				if !reproduced {
+					// The forge's verdict is not a conflict git can see, so it
+					// is not repaired: the monitor keeps the PR not-ready and
+					// re-polls the forge's mergeable state. A verdict that
+					// never clears reaches the mergeability timeout gate.
+					mergeConflict = false
+					mergeabilityKnown = false
+					timeoutMergeConflict = false
+					reason := fmt.Sprintf("the forge reports a merge conflict, but git merge-tree merges %s into base %s cleanly", shortObjectID(sctx.Run.HeadSHA), shortObjectID(conflictTip))
+					if reason != mergeabilityBlockedReason {
+						sctx.Log(reason + "; re-polling the mergeable state instead of repairing")
+					}
+					mergeabilityBlockedReason = reason
+				} else if !mergeabilityKnown {
 					sctx.Log(fmt.Sprintf("mergeable state still pending: %s", mergeState))
 					mergeabilityBlockedReason = fmt.Sprintf("PR mergeability remained unresolved before timeout: %s", mergeState)
 				} else {

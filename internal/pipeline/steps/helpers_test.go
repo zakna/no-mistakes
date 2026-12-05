@@ -739,3 +739,10 @@ func runGitDirect(dir string, args ...string) (string, error) {
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
+
+// commitConflictingBase gives a fixture that reports CONFLICTING a merge
+// conflict git merge-tree reproduces; see stepstest.CommitConflictingBase.
+func commitConflictingBase(t *testing.T, dir string) {
+	t.Helper()
+	stepstest.CommitConflictingBase(t, dir)
+}

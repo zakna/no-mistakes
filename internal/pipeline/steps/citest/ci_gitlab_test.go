@@ -161,6 +161,7 @@ func TestCIStep_GitLabFailureNeedsApproval(t *testing.T) {
 func TestCIStep_GitLabMergeConflictDetected(t *testing.T) {
 	t.Parallel()
 	dir, baseSHA, headSHA := stepstest.SetupGitRepo(t)
+	stepstest.CommitConflictingBase(t, dir)
 
 	checksJSON := `[{"id":1,"name":"build","status":"success"}]`
 	env := stepstest.FakeCIGlabConflict(t, "opened", checksJSON, true)

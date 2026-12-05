@@ -701,6 +701,7 @@ func TestCIStep_RetriesMergeConflictAfterRerun(t *testing.T) {
 	gitCmd(t, dir, "commit", "-m", "feature")
 	headSHA := gitCmd(t, dir, "rev-parse", "HEAD")
 	gitCmd(t, dir, "push", "origin", "feature")
+	commitConflictingBase(t, dir)
 
 	checksSequence := []string{
 		`[{"name":"build","status":"COMPLETED","conclusion":"success","bucket":"pass"}]`,
