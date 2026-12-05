@@ -1971,6 +1971,7 @@ func TestCIStep_GenuineCheckFailureEscalatesOnFirstFailure(t *testing.T) {
 func TestCIStep_MergeConflictEscalatesWithoutRerunningChecks(t *testing.T) {
 	t.Parallel()
 	dir, upstream, baseSHA, headSHA := setupCIRerunRepo(t)
+	stepstest.CommitConflictingBase(t, dir)
 
 	env, logFile := stepstest.FakeCIGHLoggedSequence(t, "OPEN", []string{
 		`[{"name":"test","state":"CANCELLED","bucket":"cancel","link":"https://github.com/test/repo/actions/runs/900/job/901"}]`,
