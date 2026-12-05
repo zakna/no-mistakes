@@ -15,6 +15,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/custody"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/gate"
 	"github.com/kunchenguid/no-mistakes/internal/gatecontext"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
@@ -1486,9 +1487,16 @@ func (s *Service) anchorReachablePreserved(ctx context.Context, state State, run
 }
 
 // finishRecover stamps custody returned and reports the fresh post-recovery
-// truth. changed reports whether this call moved the worktree HEAD.
+// truth. changed reports whether this call moved the worktree HEAD. Before the
+// stamp it archives and removes a stale pre-rebase gate branch
+// (archiveStaleSubmittedGateHead), and restores that branch when the stamp
+// fails, so a refused recovery leaves the gate as it found it.
 func (s *Service) finishRecover(ctx context.Context, run *db.Run, changed bool) State {
+	archived := s.archiveStaleSubmittedGateHead(ctx, run)
 	if err := s.DB.SetRunCustodyReturned(run.ID); err != nil {
+		if archived.Reconciled {
+			_ = gate.RestoreReconciledBranch(ctx, s.GateDir, run.Branch, archived)
+		}
 		state, _, _ := s.inspect(ctx)
 		state.Changed = changed
 		state.Safety = "blocked_recover_stamp_failed"
@@ -1500,6 +1508,70 @@ func (s *Service) finishRecover(ctx context.Context, run *db.Run, changed bool) 
 	state.Recovered = true
 	state.Changed = changed
 	return state
+}
+
+// archiveStaleSubmittedGateHead removes the gate branch a rebased run left at
+// its exact pre-rebase submitted head, archiving that head first. Without it
+// the operator's next fresh `axi run` from the recovered head refuses: the
+// pre-rebase head is divergent from the submission, the recovery anchor does
+// not reach it, and a rebase that rewrote its lines fails the tree-survival
+// proof.
+//
+// This is Decision 41-A applied at custody return, with the same limits: the
+// gate head must be exactly the run's Run.SubmittedHeadSHA, and the run's
+// recorded review authority must be the recovered head or one of its
+// ancestors, so the rewrite that replaced the submitted head was reviewed.
+// The worktree must be on the run's branch at or ahead of the recovered head,
+// which is the head custody returns at, and the recovered head is pinned at
+// the run's gate recovery anchor before anything is deleted. The gate's own reconciliation then
+// plans with that single run-owned head and applies archive-before-delete:
+// the exact head is tagged at refs/tags/no-mistakes-abandoned/<branch>/<sha>
+// before the branch ref is deleted with its expected old value, so a ref that
+// moved in between is never deleted. Any other shape, or any error, changes
+// nothing and keeps the earlier behavior: the fresh run reports its own
+// at-risk refusal.
+func (s *Service) archiveStaleSubmittedGateHead(ctx context.Context, run *db.Run) gate.StaleBranchReconciliation {
+	var none gate.StaleBranchReconciliation
+	gateDir := strings.TrimSpace(s.GateDir)
+	if gateDir == "" || run == nil || run.SubmittedHeadSHA == nil || run.ReviewApprovedHeadSHA == nil {
+		return none
+	}
+	submitted := strings.TrimSpace(*run.SubmittedHeadSHA)
+	reviewed := strings.TrimSpace(*run.ReviewApprovedHeadSHA)
+	recovered := strings.TrimSpace(run.HeadSHA)
+	branch := strings.TrimSpace(run.Branch)
+	if submitted == "" || reviewed == "" || recovered == "" || branch == "" || submitted == recovered {
+		return none
+	}
+	if reviewed != recovered && !isAncestor(ctx, gateDir, reviewed, recovered) {
+		return none
+	}
+	wd := s.workDir()
+	if current, err := git.CurrentBranch(ctx, wd); err != nil || current != branch {
+		return none
+	}
+	if head, err := git.HeadSHA(ctx, wd); err != nil || (head != recovered && !isAncestor(ctx, wd, recovered, head)) {
+		return none
+	}
+	gateHead, exists, err := git.DirectRefTarget(ctx, gateDir, "refs/heads/"+branch)
+	if err != nil || !exists || gateHead != submitted {
+		return none
+	}
+	plan, err := gate.PlanStaleBranchReconciliation(ctx, gateDir, wd, branch, recovered, submitted)
+	if err != nil || !plan.Reconcile || plan.PreviousHead != submitted {
+		return none
+	}
+	// The recovered head replaces the deleted branch as the gate's record of
+	// this run's work, so it is pinned at the run's create-only recovery
+	// anchor first. A conflicting anchor refuses before any ref is deleted.
+	if err := custody.PreserveRecoveryHead(ctx, gateDir, run.ID, recovered); err != nil {
+		return none
+	}
+	result, err := gate.ApplyStaleBranchReconciliation(ctx, gateDir, plan)
+	if err != nil {
+		return none
+	}
+	return result
 }
 
 // finishKeepLocalRecover stamps custody returned on the preflighted runs.

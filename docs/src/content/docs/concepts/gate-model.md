@@ -150,6 +150,20 @@ exception does not extend to another recorded head, an agent-created head, an
 abbreviated SHA, or an external, newer, or divergent private head. Fresh AXI
 submissions do not receive this exception.
 
+Custody recovery applies the same exception once, before it returns custody
+of a rebased run. The gate branch still holds the run's pre-rebase
+`Run.SubmittedHeadSHA`, and the recovered head does not descend from it. If
+the run's review authority is the recovered head or one of its ancestors, and
+the worktree is on the run's branch at or ahead of the recovered head,
+`sync --recover` pins the recovered head at `refs/no-mistakes/recover/<run>`,
+archives the exact pre-rebase head at
+`refs/tags/no-mistakes-abandoned/<branch>/<sha>`, and only then deletes the
+branch ref with its expected old value. The next fresh `axi run` then has no
+stale private head to reconcile. If the custody stamp fails, recovery restores
+the branch. Any other gate head, a missing or unrelated review authority, or a
+conflicting anchor leaves the gate unchanged, and the fresh run reports its own
+at-risk refusal.
+
 Reconciliation requires direct private branch and archive refs; symbolic refs,
 including dangling symbolic refs, are refused before containment checks. Ref
 creation and deletion use exact names without dereferencing and expected old
