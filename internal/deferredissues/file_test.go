@@ -452,3 +452,47 @@ func TestFingerprint_IdentityRules(t *testing.T) {
 		t.Fatal("field boundaries must be unambiguous")
 	}
 }
+
+// The operator's approval reason is printed under the gate answer, on one
+// line, in every issue the approval files.
+func TestFile_GateReasonIsPrintedUnderTheGateAnswer(t *testing.T) {
+	store, issues := newFakeStore(), &fakeIssues{permission: true}
+	filer := &Filer{Store: store, Issues: issues, Impact: &fakeImpact{}}
+	req := request(warning("1", "a.go", "first defect"), warning("2", "b.go", "second defect"))
+	req.GateReason = "Coverage rows deferred to the daily docs batch,\n  decision b of 2026-10-08"
+
+	filer.File(context.Background(), req)
+
+	if len(issues.created) != 2 {
+		t.Fatalf("created = %d, want 2", len(issues.created))
+	}
+	want := "- Gate answer: approved without fix\n  - Reason: Coverage rows deferred to the daily docs batch, decision b of 2026-10-08\n"
+	for _, issue := range issues.created {
+		if !strings.Contains(issue.Body, want) {
+			t.Fatalf("body missing the gate reason under the gate answer:\n%s", issue.Body)
+		}
+	}
+}
+
+func TestFile_NoGateReasonPrintsTheGateAnswerAlone(t *testing.T) {
+	store, issues := newFakeStore(), &fakeIssues{permission: true}
+	filer := &Filer{Store: store, Issues: issues, Impact: &fakeImpact{}}
+
+	filer.File(context.Background(), request(warning("1", "a.go", "defect")))
+
+	body := issues.created[0].Body
+	if !strings.Contains(body, "- Gate answer: approved without fix\n- Run: run-1\n") || strings.Contains(body, "Reason:") {
+		t.Fatalf("body with no reason changed shape:\n%s", body)
+	}
+}
+
+func TestBody_GateReasonRedactsURLCredentials(t *testing.T) {
+	body := Body(BodyInput{
+		Finding:    warning("1", "a.go", "defect"),
+		GateAnswer: GateApproved,
+		GateReason: "see https://user:s3cret@example.com/notes",
+	})
+	if strings.Contains(body, "s3cret") {
+		t.Fatalf("body leaks a URL credential:\n%s", body)
+	}
+}

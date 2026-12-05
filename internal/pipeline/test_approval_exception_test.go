@@ -122,9 +122,21 @@ func TestExecutor_ApprovalReasonCannotChangeOtherActions(t *testing.T) {
 	for _, tc := range []struct {
 		step   types.StepName
 		action types.ApprovalAction
-	}{{types.StepReview, types.ActionApprove}, {types.StepCI, types.ActionApprove}, {types.StepTest, types.ActionFix}, {types.StepTest, types.ActionSkip}} {
-		if _, err := executor.RespondWithOverrides(tc.step, tc.action, nil, nil, nil, nil, "reason"); err == nil || !strings.Contains(err.Error(), "only to Test approval") {
+	}{{types.StepTest, types.ActionFix}, {types.StepTest, types.ActionSkip}, {types.StepReview, types.ActionFix}, {types.StepReview, types.ActionSkip}, {types.StepReview, types.ActionAbort}} {
+		if _, err := executor.RespondWithOverrides(tc.step, tc.action, nil, nil, nil, nil, "reason"); err == nil || !strings.Contains(err.Error(), "only to an approval") {
 			t.Fatalf("reason accepted for %s/%s: %v", tc.step, tc.action, err)
+		}
+	}
+}
+
+// An approval on any gate may carry a reason. With no gate parked the only
+// refusal left is the missing gate, never the reason.
+func TestExecutor_ApprovalReasonIsAcceptedWithAnyApproval(t *testing.T) {
+	executor := NewExecutor(nil, nil, nil, nil, nil, nil)
+	for _, step := range []types.StepName{types.StepReview, types.StepCI, types.StepDocument, types.StepTest} {
+		_, err := executor.RespondWithOverrides(step, types.ActionApprove, nil, nil, nil, nil, "reason")
+		if err == nil || strings.Contains(err.Error(), "reason") {
+			t.Fatalf("%s approval with a reason: error = %v, want only the missing-gate refusal", step, err)
 		}
 	}
 }

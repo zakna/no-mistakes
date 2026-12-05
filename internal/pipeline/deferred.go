@@ -20,7 +20,9 @@ import (
 type DeferredFindingsFiler interface {
 	// FileDeferredFindings files the findings in findingsJSON. answers maps a
 	// finding ID to how it was deferred; an ID with no entry was approved.
-	FileDeferredFindings(sctx *StepContext, findingsJSON string, answers map[string]string)
+	// gateReason is the operator's explanation given with an approval
+	// (`axi respond --action approve --reason`); empty for every other answer.
+	FileDeferredFindings(sctx *StepContext, findingsJSON string, answers map[string]string, gateReason string)
 }
 
 // Deferral reasons handed to a filer. They mirror the gate answers a person can
@@ -39,7 +41,9 @@ const (
 // non-blocking findings (info findings never park, so this is their only path).
 // A step that does not implement the interface, a run whose config leaves filing
 // off, and an empty finding set all do nothing at all.
-func (e *Executor) fileDeferredFindings(step Step, sctx *StepContext, findingsJSON, deferral string, selectedIDs []string) {
+//
+// gateReason is the operator's approval reason; only an approved gate has one.
+func (e *Executor) fileDeferredFindings(step Step, sctx *StepContext, findingsJSON, deferral string, selectedIDs []string, gateReason string) {
 	if e == nil || step == nil || sctx == nil || findingsJSON == "" {
 		return
 	}
@@ -58,7 +62,7 @@ func (e *Executor) fileDeferredFindings(step Step, sctx *StepContext, findingsJS
 			slog.Warn("filing deferred findings panicked", "step", step.Name(), "error", recovered)
 		}
 	}()
-	filer.FileDeferredFindings(sctx, findingsJSON, answers)
+	filer.FileDeferredFindings(sctx, findingsJSON, answers, gateReason)
 }
 
 // deferralAnswers labels each finding with how it was deferred. A finding the

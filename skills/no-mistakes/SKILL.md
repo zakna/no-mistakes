@@ -241,7 +241,7 @@ Run the pipeline and decide on its findings as they come up:
 
     Extra flags on `respond`:
     - `--wait` bounds the hold (default 8m).
-    - `--reason "the operator's explanation"` records an explicitly authorized Test exception with `--step test --action approve`.
+    - `--reason "the operator's explanation"` (with `--action approve` on any step) records the operator's reason with the approval, and a deferred-finding issue that approval files prints it under its gate answer. With `--step test` it records an explicitly authorized Test exception.
       This does not grant approval authority; escalate ask-user findings as before.
       Without a reason, Test approval remains effective; an approval past a failing command, `no-go`, or `inconclusive` verdict is reported as an exception with no operator reason supplied.
     - `--add-finding '<json>'` (with `--action fix`) folds a finding you
