@@ -185,14 +185,15 @@ func (e *Executor) Respond(step types.StepName, action types.ApprovalAction, fin
 // the fix agent runs; ignoreFindingIDs are the findings the response declines,
 // and a fix response must account for every finding the gate shows unless an
 // earlier round of this step already decided it (see splitFixResponse).
-// approvalReason is only accepted for Test approval and is never passed to a
-// fix agent.
+// approvalReason is accepted with an approval on any step and is never passed
+// to a fix agent: it is the operator's explanation, recorded on the step and
+// copied into any deferred-finding issue the approval files.
 //
 // It returns the dispositions the response recorded, which the daemon echoes
 // to the caller.
 func (e *Executor) RespondWithOverrides(step types.StepName, action types.ApprovalAction, findingIDs, ignoreFindingIDs []string, instructions map[string]string, addedFindings []types.Finding, approvalReason string) (RespondDispositions, error) {
-	if approvalReason != "" && (step != types.StepTest || action != types.ActionApprove) {
-		return RespondDispositions{}, fmt.Errorf("an approval reason applies only to Test approval")
+	if approvalReason != "" && action != types.ActionApprove {
+		return RespondDispositions{}, fmt.Errorf("an approval reason applies only to an approval")
 	}
 	// The gate loop dispatches on the action, so an unknown one is refused
 	// here while the gate stays parked for a valid response, rather than
@@ -695,7 +696,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 		// A gate answered after a daemon restart must file its deferred
 		// findings exactly like the live path; otherwise a restart silently
 		// loses every defect the operator approved over.
-		e.fileDeferredFindings(gate.step, reconcileCtx, gate.findings, DeferralApproved, gate.selectedOutstandingIDs)
+		e.fileDeferredFindings(gate.step, reconcileCtx, gate.findings, DeferralApproved, gate.selectedOutstandingIDs, response.approvalReason)
 		if err := completeRecoveredGate(); err != nil {
 			return e.failRun(run, repo, fmt.Errorf("complete recovered step %s: %w", gate.step.Name(), err), ctx)
 		}
@@ -703,7 +704,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 		return e.executeRecoveredRemainder(ctx, run, repo, workDir, logDir, gate.index+1, false)
 	case types.ActionSkip:
 		e.recordDeclinedRound(gate.lastRoundID, gate.findings, gate.step.Name(), gate.round)
-		e.fileDeferredFindings(gate.step, reconcileCtx, gate.findings, DeferralSkipped, gate.selectedOutstandingIDs)
+		e.fileDeferredFindings(gate.step, reconcileCtx, gate.findings, DeferralSkipped, gate.selectedOutstandingIDs, "")
 		if err := e.db.CompleteStepWithStatus(gate.stepResult.ID, types.StepStatusSkipped, recoveredExitCode(gate.stepResult), duration, recoveredLogPath(gate.stepResult)); err != nil {
 			return e.failRun(run, repo, fmt.Errorf("skip recovered step %s: %w", gate.step.Name(), err), ctx)
 		}
@@ -1444,7 +1445,7 @@ rounds:
 		if !outcome.NeedsApproval && !hasAskUserFindingsJSON(effectiveFindings) && !hasBlockingFindingsJSON(effectiveFindings) && (!carryFindings || !hasSelectedFindingsJSON(effectiveFindings, selectedOutstandingIDs)) {
 			// Any finding still here ships unfixed. Info findings never park, so
 			// this is the only place they can be filed as defects.
-			e.fileDeferredFindings(step, sctx, effectiveFindings, DeferralCompleted, selectedOutstandingIDs)
+			e.fileDeferredFindings(step, sctx, effectiveFindings, DeferralCompleted, selectedOutstandingIDs, "")
 			// Step completed without needing approval.
 			// Any remaining info-only or non-blocking findings
 			// are acceptable and don't block the pipeline.
@@ -1538,14 +1539,14 @@ rounds:
 				if err := e.applyApprovalOverride(step, sctx, sr.ID, response.approvalReason); err != nil {
 					return false, "", err
 				}
-				e.fileDeferredFindings(step, sctx, effectiveFindings, DeferralApproved, selectedOutstandingIDs)
+				e.fileDeferredFindings(step, sctx, effectiveFindings, DeferralApproved, selectedOutstandingIDs, response.approvalReason)
 				phaseStart = time.Now()
 				goto done
 
 			case types.ActionSkip:
 				// Skip - mark step skipped and return (not an error)
 				e.recordDeclinedRound(currentRoundID, effectiveFindings, stepName, roundNum)
-				e.fileDeferredFindings(step, sctx, effectiveFindings, DeferralSkipped, selectedOutstandingIDs)
+				e.fileDeferredFindings(step, sctx, effectiveFindings, DeferralSkipped, selectedOutstandingIDs, "")
 				if err := e.db.CompleteStepWithStatus(sr.ID, types.StepStatusSkipped, finalExitCode, executionMS, logPath); err != nil {
 					return false, "", fmt.Errorf("complete step %s (skip): %w", stepName, err)
 				}
@@ -1705,6 +1706,13 @@ func (e *Executor) applyApprovalOverride(step Step, sctx *StepContext, stepResul
 	// it separate from the command-waiver enforcement marker.
 	if step.Name() == types.StepTest {
 		if err := e.db.SetTestApprovalReason(stepResultID, approvalReason); err != nil {
+			return err
+		}
+	} else if strings.TrimSpace(approvalReason) != "" {
+		// Any other gate keeps a given reason on its step result too, so the
+		// explanation is durable run evidence and not only a line in the
+		// caller's own log. No reason leaves the column NULL, as before.
+		if err := e.db.SetApprovalReason(stepResultID, approvalReason); err != nil {
 			return err
 		}
 	}

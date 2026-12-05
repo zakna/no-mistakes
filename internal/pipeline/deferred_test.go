@@ -24,11 +24,12 @@ type filingStep struct {
 type filingCall struct {
 	findings string
 	answers  map[string]string
+	reason   string
 }
 
-func (f *filingStep) FileDeferredFindings(_ *StepContext, findingsJSON string, answers map[string]string) {
+func (f *filingStep) FileDeferredFindings(_ *StepContext, findingsJSON string, answers map[string]string, gateReason string) {
 	f.mu.Lock()
-	f.calls = append(f.calls, filingCall{findings: findingsJSON, answers: answers})
+	f.calls = append(f.calls, filingCall{findings: findingsJSON, answers: answers, reason: gateReason})
 	f.mu.Unlock()
 	if f.onFile != nil {
 		f.onFile()

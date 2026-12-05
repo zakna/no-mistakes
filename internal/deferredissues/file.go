@@ -50,7 +50,11 @@ type Request struct {
 	// GateAnswers maps a finding ID to how it was deferred (see GateApproved
 	// and friends). A finding with no entry reports GateApproved.
 	GateAnswers map[string]string
-	Findings    []types.Finding
+	// GateReason is the operator's explanation given with the gate answer
+	// that shipped this batch. Every issue in the batch reports it under its
+	// gate answer.
+	GateReason string
+	Findings   []types.Finding
 	// MinSeverity and MinImpact are optional inclusive floors. An empty value
 	// leaves that dimension unfiltered; unassessed impact qualifies only when
 	// MinImpact is empty.
@@ -225,7 +229,7 @@ func (f *Filer) createOne(ctx context.Context, req Request, finding types.Findin
 		Title: Title(finding),
 		Body: Body(BodyInput{
 			Finding: finding, Impact: impact, ImpactWhy: assessment.Why,
-			GateAnswer: gateAnswer, RunID: req.RunID, Branch: req.Branch,
+			GateAnswer: gateAnswer, GateReason: req.GateReason, RunID: req.RunID, Branch: req.Branch,
 			HeadSHA: req.HeadSHA, IssueRepo: req.IssueRepo, Fingerprint: fingerprint,
 		}),
 		Labels: applied,

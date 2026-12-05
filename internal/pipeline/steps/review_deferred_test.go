@@ -39,7 +39,7 @@ func TestReviewStep_NoIssueRepositoryLogsEveryUnfiledFinding(t *testing.T) {
 		&db.Repo{ID: "repo-1", UpstreamURL: "git@bitbucket.org:team/actor.git"},
 		func(line string) { logged = append(logged, line) })
 
-	(&ReviewStep{}).FileDeferredFindings(sctx, deferredTestFindings, nil)
+	(&ReviewStep{}).FileDeferredFindings(sctx, deferredTestFindings, nil, "")
 
 	text := strings.Join(logged, "")
 	if !strings.Contains(text, "not filed") {
@@ -57,7 +57,7 @@ func TestReviewStep_FilingOffTouchesNothing(t *testing.T) {
 		&db.Repo{ID: "repo-1", UpstreamURL: "git@bitbucket.org:team/actor.git"},
 		func(line string) { logged = append(logged, line) })
 
-	(&ReviewStep{}).FileDeferredFindings(sctx, deferredTestFindings, nil)
+	(&ReviewStep{}).FileDeferredFindings(sctx, deferredTestFindings, nil, "")
 
 	if len(logged) != 0 {
 		t.Fatalf("log = %v, want nothing with filing off", logged)
@@ -71,8 +71,8 @@ func TestReviewStep_UnreadableOrEmptyFindingsTouchNothing(t *testing.T) {
 		func(line string) { logged = append(logged, line) })
 
 	step := &ReviewStep{}
-	step.FileDeferredFindings(sctx, "not json", nil)
-	step.FileDeferredFindings(sctx, `{"findings":[]}`, nil)
+	step.FileDeferredFindings(sctx, "not json", nil, "")
+	step.FileDeferredFindings(sctx, `{"findings":[]}`, nil, "")
 
 	if len(logged) != 0 {
 		t.Fatalf("log = %v, want nothing to file", logged)

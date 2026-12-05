@@ -25,7 +25,7 @@ var _ pipeline.DeferredFindingsFiler = (*ReviewStep)(nil)
 // It never returns an error and never fails the step (see
 // pipeline.DeferredFindingsFiler): every problem becomes a logged outcome and a
 // local record row.
-func (s *ReviewStep) FileDeferredFindings(sctx *pipeline.StepContext, findingsJSON string, answers map[string]string) {
+func (s *ReviewStep) FileDeferredFindings(sctx *pipeline.StepContext, findingsJSON string, answers map[string]string, gateReason string) {
 	if sctx == nil || sctx.Config == nil || !sctx.Config.FilesDeferredReviewFindings() {
 		return
 	}
@@ -78,6 +78,7 @@ func (s *ReviewStep) FileDeferredFindings(sctx *pipeline.StepContext, findingsJS
 		IssueRepo:         target.Repo,
 		PermissionChecked: target.Explicit,
 		GateAnswers:       gateAnswers(answers),
+		GateReason:        gateReason,
 		Findings:          findings.Items,
 		MinSeverity:       sctx.Config.FileDeferredFindings.MinSeverity,
 		MinImpact:         sctx.Config.FileDeferredFindings.MinImpact,

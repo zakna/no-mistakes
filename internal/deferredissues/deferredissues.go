@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -123,10 +124,14 @@ func normalizeSpaceKeepCase(text string) string {
 
 // BodyInput is everything an issue body reports besides the finding itself.
 type BodyInput struct {
-	Finding     types.Finding
-	Impact      string
-	ImpactWhy   string
-	GateAnswer  string
+	Finding    types.Finding
+	Impact     string
+	ImpactWhy  string
+	GateAnswer string
+	// GateReason is the operator's own explanation given with the gate
+	// answer (`axi respond --action approve --reason`). Empty when none was
+	// given; the issue then shows the gate answer alone.
+	GateReason  string
 	RunID       string
 	Branch      string
 	HeadSHA     string
@@ -157,6 +162,9 @@ func Body(in BodyInput) string {
 		fmt.Fprintf(&b, "- Location: `%s`\n", location)
 	}
 	fmt.Fprintf(&b, "- Gate answer: %s\n", strings.TrimSpace(in.GateAnswer))
+	if reason := GateReasonText(in.GateReason); reason != "" {
+		fmt.Fprintf(&b, "  - Reason: %s\n", reason)
+	}
 	fmt.Fprintf(&b, "- Run: %s\n", strings.TrimSpace(in.RunID))
 	fmt.Fprintf(&b, "- Branch: %s\n", strings.TrimSpace(in.Branch))
 	fmt.Fprintf(&b, "- Head commit: %s\n", strings.TrimSpace(in.HeadSHA))
@@ -165,6 +173,13 @@ func Body(in BodyInput) string {
 	b.WriteString(Marker(in.Fingerprint))
 	b.WriteString("\n")
 	return b.String()
+}
+
+// GateReasonText prepares an operator's gate reason for the issue body: one
+// line, so it stays inside its list item, and with credentials in URLs
+// redacted, because the issue may be public.
+func GateReasonText(reason string) string {
+	return safeurl.RedactText(strings.Join(strings.Fields(reason), " "))
 }
 
 func location(finding types.Finding) string {

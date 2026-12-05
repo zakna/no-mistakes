@@ -36,6 +36,8 @@ type StepResult struct {
 	// ApprovalReason records an explicit Test-gate approval independently of
 	// the configured-command waiver used by PR enforcement. NULL means no
 	// recorded approval; an empty string means approved without a reason.
+	// On any other step it holds the reason an operator gave with an
+	// approval, and stays NULL when none was given.
 	ApprovalReason *string
 	// SkipReason records an automatic PR/CI skip, distinct from an explicit
 	// per-run skip. Legacy rows have no recorded reason.
@@ -273,6 +275,21 @@ func (d *DB) SetTestApprovalReason(id, reason string) error {
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
 		return fmt.Errorf("record Test approval reason: parked Test step not found")
+	}
+	return nil
+}
+
+// SetApprovalReason records the reason an operator gave with an approval on
+// any parked step. The Test step keeps its own writer (SetTestApprovalReason),
+// because there an empty reason is itself a record.
+func (d *DB) SetApprovalReason(id, reason string) error {
+	result, err := d.sql.Exec(`UPDATE step_results SET approval_reason = ? WHERE id = ? AND status IN (?, ?)`,
+		reason, id, types.StepStatusAwaitingApproval, types.StepStatusFixReview)
+	if err != nil {
+		return fmt.Errorf("record approval reason: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("record approval reason: parked step not found")
 	}
 	return nil
 }

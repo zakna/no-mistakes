@@ -988,7 +988,7 @@ file_deferred_findings:
 
 With `review: github-issue`, the Review step files findings that are still outstanding when the step completes, is approved, or is skipped. This covers a warning you accepted at the gate and an `info` finding that never parks at all. A finding that a fix round repaired is not filed. The optional `min_severity` and `min_impact` floors are inclusive: only findings at or above each configured floor are filed. When `min_impact` is set, an unassessed impact does not meet it. With both floors unset, filing behavior is unchanged.
 
-Each issue carries a first triage: the finding text, its severity, one `high`/`medium`/`low` impact judgement with a one-line reason, the run, branch and commit it came from, and how it was deferred. Labels are `defect`, `severity:<grade>`, and `impact:<level>`. A missing label is created and an existing label is never overwritten.
+Each issue carries a first triage: the finding text, its severity, one `high`/`medium`/`low` impact judgement with a one-line reason, the run, branch and commit it came from, and how it was deferred. When the gate was approved with `axi respond --action approve --reason "..."`, the reason is printed on one line under the gate answer. Labels are `defect`, `severity:<grade>`, and `impact:<level>`. A missing label is created and an existing label is never overwritten.
 
 One issue exists for each defect in each issue repository. Identity comes from the file, the finding text, and the severity, so the same defect reported by a later round, a rerun, or another branch does not open a second issue, even after its line moved. The local database is the authority; a hidden marker in the issue body is the backup.
 
