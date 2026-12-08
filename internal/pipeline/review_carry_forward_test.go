@@ -1376,6 +1376,24 @@ func TestExecutor_ReviewCarryForward_AnAnswerRoundCannotWithdrawTheOperatorsOwnF
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	// The findings payload is written before the executor publishes the parked
+	// status. Wait for the gate transition too before responding, or a loaded
+	// test process can race that status update and report no step awaiting approval.
+	gateDeadline := time.Now().Add(20 * time.Second)
+	for {
+		steps, err = database.GetStepsByRun(run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(steps) > 0 && (steps[0].Status == types.StepStatusAwaitingApproval || steps[0].Status == types.StepStatusFixReview) {
+			break
+		}
+		if time.Now().After(gateDeadline) {
+			t.Fatalf("finalize turn findings were recorded but no approval gate settled: %+v", steps)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
 	// Parsed, not substring-matched: an applied retraction records the id it
 	// removed on the round, so the id is present in the payload either way.
 	after, err := types.ParseFindingsJSON(*steps[0].FindingsJSON)

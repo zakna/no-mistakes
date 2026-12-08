@@ -42,6 +42,8 @@ func (s *fakeStore) RecordDeferredFindingIssue(record db.DeferredFindingIssue) (
 
 type fakeIssues struct {
 	created    []scm.IssueContent
+	comments   []string
+	commentErr error
 	ensured    [][]scm.Label
 	missing    []string
 	createErr  error
@@ -64,6 +66,14 @@ func (f *fakeIssues) CreateIssue(_ context.Context, content scm.IssueContent) (*
 func (f *fakeIssues) EnsureLabels(_ context.Context, _ string, labels []scm.Label) ([]string, error) {
 	f.ensured = append(f.ensured, labels)
 	return f.missing, f.ensureErr
+}
+
+func (f *fakeIssues) AddIssueComment(_ context.Context, _, _, body string) error {
+	if f.commentErr != nil {
+		return f.commentErr
+	}
+	f.comments = append(f.comments, body)
+	return nil
 }
 
 func (f *fakeIssues) FindIssueByMarker(_ context.Context, _, _ string) (string, error) {
@@ -483,6 +493,52 @@ func TestFile_NoGateReasonPrintsTheGateAnswerAlone(t *testing.T) {
 	body := issues.created[0].Body
 	if !strings.Contains(body, "- Gate answer: approved without fix\n- Run: run-1\n") || strings.Contains(body, "Reason:") {
 		t.Fatalf("body with no reason changed shape:\n%s", body)
+	}
+}
+
+func TestBody_RedactsHomePathsAndDisablesActiveReferences(t *testing.T) {
+	home := "/home/no-mistakes-test-user"
+	t.Setenv("HOME", home)
+	finding := warning("1", "internal/a.go", "See "+home+"/log.txt @bob #27")
+	body := Body(BodyInput{
+		Finding: finding, GateAnswer: GateApproved,
+		GateReason: "See " + home + "/private/reason.txt; notify @bob and link #27",
+	})
+	title := Title(finding)
+	for name, text := range map[string]string{"body": body, "title": title} {
+		if strings.Contains(text, home) {
+			t.Errorf("%s published the home path: %q", name, text)
+		}
+		if !strings.Contains(text, `\@bob`) || !strings.Contains(text, `\#27`) {
+			t.Errorf("%s did not escape active references: %q", name, text)
+		}
+		if strings.Contains(strings.ReplaceAll(text, `\@bob`, ""), "@bob") || strings.Contains(strings.ReplaceAll(text, `\#27`, ""), "#27") {
+			t.Errorf("%s still contains an active mention or issue reference: %q", name, text)
+		}
+	}
+	if !strings.Contains(body, "~/log.txt") || !strings.Contains(body, "~/private/reason.txt") {
+		t.Fatalf("body did not retain readable redacted paths: %q", body)
+	}
+}
+
+func TestFile_ExistingIssueGetsOneApprovalReasonCommentPerRun(t *testing.T) {
+	store, issues := newFakeStore(), &fakeIssues{permission: true}
+	first := warning("1", "internal/fetch/fetch.go", "The retry loop has no backoff")
+	fingerprint := Fingerprint("zakna/no-mistakes", first)
+	store.filed["zakna/no-mistakes/"+fingerprint] = &db.DeferredFindingIssue{
+		IssueRepo: "zakna/no-mistakes", Fingerprint: fingerprint,
+		Outcome: db.DeferredIssueCreated, IssueURL: "https://github.com/zakna/no-mistakes/issues/19",
+	}
+	filer := &Filer{Store: store, Issues: issues, Impact: &fakeImpact{}}
+	req := request(first, func() types.Finding { finding := first; finding.ID = "2"; return finding }())
+	req.GateReason = "keep this issue visible in the next review"
+
+	results := filer.File(context.Background(), req)
+	if len(results) != 2 || results[0].Outcome != db.DeferredIssueSkipped || results[1].Outcome != db.DeferredIssueSkipped {
+		t.Fatalf("duplicate results = %+v, want both rows to reuse the existing issue", results)
+	}
+	if len(issues.comments) != 1 || !strings.Contains(issues.comments[0], req.GateReason) {
+		t.Fatalf("existing issue comments = %+v, want one comment containing the approval reason", issues.comments)
 	}
 }
 

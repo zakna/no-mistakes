@@ -205,6 +205,70 @@ func TestRecoverArchivesThePreRebaseGateHeadSoAFreshRunIsNotRefused(t *testing.T
 // replaced by a review-approved recovered head. Every other shape keeps the
 // earlier behavior - custody returns, and the gate branch and tags are
 // untouched, so the fresh run still refuses with its own at-risk report.
+func TestKeepLocalRecoverArchivesThePreRebaseGateHead(t *testing.T) {
+	t.Parallel()
+	f, _ := newRebasedTerminalFixture(t, rebasedTerminalOptions{})
+
+	state := f.service.Recover(f.ctx, true)
+	if !state.Recovered || state.State != StateCustodyReturned {
+		t.Fatalf("keep-local recovery = %#v", state)
+	}
+	if got := mustRun(t, f.gate, "rev-parse", staleGateArchiveTag(f.submitted)); got != f.submitted {
+		t.Fatalf("archive tag = %s, want pre-rebase submitted head %s", got, f.submitted)
+	}
+	if _, exists, err := gitpkg.DirectRefTarget(f.ctx, f.gate, "refs/heads/"+staleGateBranch); err != nil || exists {
+		t.Fatalf("stale gate branch still exists after keep-local recovery (err %v)", err)
+	}
+	if got := mustRun(t, f.gate, "rev-parse", f.anchorRef()); got != f.preserved {
+		t.Fatalf("gate recovery anchor = %s, want preserved head %s", got, f.preserved)
+	}
+}
+
+func TestCustodyReturnedDoesNotOfferRunWhenFreshMirrorReconciliationFails(t *testing.T) {
+	t.Parallel()
+	f, _ := newRebasedTerminalFixture(t, rebasedTerminalOptions{})
+	if err := f.db.SetRunCustodyReturned(f.run.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	state, _, ok := f.service.inspect(f.ctx)
+	if !ok {
+		t.Fatal("custody-returned run was not inspected")
+	}
+	if state.NextAction != nil && state.NextAction.Code == "run_pipeline" {
+		t.Fatalf("status offers a fresh run although mirror reconciliation refuses: %#v", state)
+	}
+	if state.Safety == "custody_returned" {
+		t.Fatalf("status reports ready custody although the mirror is unsafe: %#v", state)
+	}
+}
+
+func TestRecoverSurfacesAStaleGateArchiveFailure(t *testing.T) {
+	for _, keepLocal := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain", true: "keep_local"}[keepLocal], func(t *testing.T) {
+			f, _ := newRebasedTerminalFixture(t, rebasedTerminalOptions{})
+			wrongHead := f.preserved
+			tag := staleGateArchiveTag(f.submitted)
+			mustRun(t, f.gate, "update-ref", tag, wrongHead)
+
+			state := f.service.Recover(f.ctx, keepLocal)
+			if state.Recovered || state.Safety == "custody_returned" || state.Error == "" {
+				t.Fatalf("recovery hid the stale gate archive failure: %#v", state)
+			}
+			if got := mustRun(t, f.gate, "rev-parse", "refs/heads/"+staleGateBranch); got != f.submitted {
+				t.Fatalf("gate branch = %s, want untouched submitted head %s", got, f.submitted)
+			}
+			run, err := f.db.GetRun(f.run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run.CustodyReturnedAt != nil {
+				t.Fatalf("custody was stamped despite archive failure: %+v", run)
+			}
+		})
+	}
+}
+
 func TestRecoverLeavesAnUnprovenStaleGateHeadInPlace(t *testing.T) {
 	t.Parallel()
 
