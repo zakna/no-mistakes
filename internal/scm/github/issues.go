@@ -59,6 +59,30 @@ func (h *Host) CreateIssue(ctx context.Context, content scm.IssueContent) (*scm.
 	return issue, nil
 }
 
+// AddIssueComment posts a comment on one existing issue with an explicit repo
+// scope. The body is passed on stdin and the numeric selector is validated so
+// it cannot become a flag or a path.
+func (h *Host) AddIssueComment(ctx context.Context, repo, number, body string) error {
+	repoArgs, err := issueRepoArgs(repo)
+	if err != nil {
+		return err
+	}
+	number = strings.TrimSpace(number)
+	parsed, err := strconv.ParseUint(number, 10, 64)
+	if err != nil || parsed == 0 {
+		return fmt.Errorf("invalid issue number %q", number)
+	}
+	args := append([]string{"issue", "comment", number}, repoArgs...)
+	args = append(args, "--body-file", "-")
+	cmd := h.cmd(ctx, "gh", args...)
+	cmd.Stdin = strings.NewReader(body)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("gh issue comment: %s: %w", strings.TrimSpace(string(out)), err)
+	}
+	return nil
+}
+
 // lastURLLine returns the last line of out that looks like an http(s) URL.
 func lastURLLine(out string) string {
 	found := ""

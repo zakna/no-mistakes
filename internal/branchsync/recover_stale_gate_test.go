@@ -2,7 +2,9 @@ package branchsync
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
@@ -264,6 +266,78 @@ func TestRecoverSurfacesAStaleGateArchiveFailure(t *testing.T) {
 			}
 			if run.CustodyReturnedAt != nil {
 				t.Fatalf("custody was stamped despite archive failure: %+v", run)
+			}
+		})
+	}
+}
+
+func TestArchiveStaleSubmittedGateHeadRequiresWorktreeProof(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*testing.T, *recoverFixture)
+	}{
+		{name: "different branch", mutate: func(t *testing.T, f *recoverFixture) { mustRun(t, f.local, "checkout", "-b", "other") }},
+		{name: "head behind recovered", mutate: func(t *testing.T, f *recoverFixture) { mustRun(t, f.local, "reset", "--hard", f.submitted) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := newRebasedTerminalFixture(t, rebasedTerminalOptions{})
+			tc.mutate(t, f)
+			archived, err := f.service.archiveStaleSubmittedGateHead(f.ctx, f.run)
+			if err != nil || archived.Reconciled {
+				t.Fatalf("archive = %+v, err %v; wrong worktree evidence must be a no-op", archived, err)
+			}
+			if got := mustRun(t, f.gate, "rev-parse", "refs/heads/"+staleGateBranch); got != f.submitted {
+				t.Fatalf("gate branch = %s, want untouched submitted head %s", got, f.submitted)
+			}
+			if _, exists, err := gitpkg.DirectRefTarget(f.ctx, f.gate, staleGateArchiveTag(f.submitted)); err != nil || exists {
+				t.Fatalf("unexpected archive tag after guard refusal (exists %v, err %v)", exists, err)
+			}
+		})
+	}
+}
+
+func TestArchiveStaleSubmittedGateHeadRefusesAConflictingAnchor(t *testing.T) {
+	f, _ := newRebasedTerminalFixture(t, rebasedTerminalOptions{})
+	mustRun(t, f.gate, "update-ref", f.anchorRef(), f.submitted)
+
+	archived, err := f.service.archiveStaleSubmittedGateHead(f.ctx, f.run)
+	if err == nil || archived.Reconciled {
+		t.Fatalf("archive = %+v, err %v; conflicting recovery evidence must refuse", archived, err)
+	}
+	if got := mustRun(t, f.gate, "rev-parse", "refs/heads/"+staleGateBranch); got != f.submitted {
+		t.Fatalf("gate branch = %s, want untouched submitted head %s", got, f.submitted)
+	}
+}
+
+func TestRecoverRestoresStaleGateHeadWhenCustodyStampFails(t *testing.T) {
+	for _, keepLocal := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain", true: "keep_local"}[keepLocal], func(t *testing.T) {
+			f, _ := newRebasedTerminalFixture(t, rebasedTerminalOptions{})
+			f.service.markRunsCustodyReturned = func([]string) error { return errors.New("injected stamp failure") }
+
+			state := f.service.Recover(f.ctx, keepLocal)
+			if state.Recovered || state.Safety != "blocked_recover_stamp_failed" {
+				t.Fatalf("recovery after stamp failure = %#v", state)
+			}
+			if got := mustRun(t, f.gate, "rev-parse", "refs/heads/"+staleGateBranch); got != f.submitted {
+				t.Fatalf("restored gate branch = %s, want submitted head %s", got, f.submitted)
+			}
+		})
+	}
+}
+
+func TestRecoverReportsStaleGateRestoreFailure(t *testing.T) {
+	for _, keepLocal := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain", true: "keep_local"}[keepLocal], func(t *testing.T) {
+			f, _ := newRebasedTerminalFixture(t, rebasedTerminalOptions{})
+			f.service.markRunsCustodyReturned = func([]string) error { return errors.New("injected stamp failure") }
+			f.service.beforeRecoverStaleBranchRestore = func() {
+				mustRun(t, f.gate, "update-ref", "-d", staleGateArchiveTag(f.submitted))
+			}
+
+			state := f.service.Recover(f.ctx, keepLocal)
+			if state.Recovered || state.Safety != "blocked_recover_stamp_failed" || !strings.Contains(state.Error, "restoring the stale gate branch also failed") {
+				t.Fatalf("restore failure was not surfaced: %#v", state)
 			}
 		})
 	}

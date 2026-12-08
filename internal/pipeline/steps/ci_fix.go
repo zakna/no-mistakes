@@ -204,7 +204,14 @@ func (s *CIStep) autoFixCI(sctx *pipeline.StepContext, host scm.Host, pr *scm.PR
 			return ciRepairResult{}, fmt.Errorf("merge %s into the branch: %w", mergeTarget, err)
 		}
 		mergeConflict = false
-		if len(failingNames) == 0 {
+		hasSelectedFindingBeyondConflict := false
+		for _, finding := range targets.Findings.Items {
+			if finding.Category != types.FindingCategoryCIMergeConflict {
+				hasSelectedFindingBeyondConflict = true
+				break
+			}
+		}
+		if len(failingNames) == 0 && !hasSelectedFindingBeyondConflict {
 			repair, err := s.commitRepair(sctx, "", nil)
 			if err == nil && repair.HeadAdvanced {
 				repair.Summary = fmt.Sprintf("merged %s into the branch", mergeTarget)

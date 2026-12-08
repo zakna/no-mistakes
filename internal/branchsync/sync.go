@@ -19,6 +19,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/gatecontext"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
+	"github.com/kunchenguid/no-mistakes/internal/safepath"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -178,6 +179,8 @@ type Service struct {
 	beforeRecoverWorktreeMove         func()
 	beforeRecoverBranchMove           func()
 	afterRecoverBranchMove            func()
+	beforeRecoverStaleBranchRestore   func()
+	markRunsCustodyReturned           func([]string) error
 	beforeRecoverRebind               func()
 }
 
@@ -835,7 +838,7 @@ func (s *Service) Recover(ctx context.Context, keepLocal bool) State {
 			}
 		}
 		if keepLocal {
-			return s.finishKeepLocalRecover(ctx, state, []string{run.ID})
+			return s.finishKeepLocalRecover(ctx, run, state, []string{run.ID})
 		}
 		return s.finishRecover(ctx, run, false)
 	}
@@ -886,7 +889,7 @@ func (s *Service) Recover(ctx context.Context, keepLocal bool) State {
 		// Equal or ahead, discovered only after anchoring made the preserved
 		// head comparable locally.
 		if keepLocal {
-			return s.finishKeepLocalRecover(ctx, state, []string{run.ID})
+			return s.finishKeepLocalRecover(ctx, run, state, []string{run.ID})
 		}
 		return s.finishRecover(ctx, run, false)
 	case isAncestor(ctx, wd, local, preserved):
@@ -1010,7 +1013,7 @@ func (s *Service) recoverKeepLocal(ctx context.Context, run *db.Run, state State
 	if err != nil || !exists || liveGateHead != state.Local.Head {
 		return blockedPlan(state, StatePipelineOwned, "blocked_recover_gate_race", "the gate branch changed while custody was being returned; custody was not recorded")
 	}
-	return s.finishKeepLocalRecover(ctx, state, runIDs)
+	return s.finishKeepLocalRecover(ctx, run, state, runIDs)
 }
 
 // recoverKeepLocalAtCurrentHead returns custody at the current local head
@@ -1486,21 +1489,46 @@ func (s *Service) anchorReachablePreserved(ctx context.Context, state State, run
 	return State{}, true
 }
 
+func (s *Service) markCustodyReturned(runIDs []string) error {
+	if s.markRunsCustodyReturned != nil {
+		return s.markRunsCustodyReturned(runIDs)
+	}
+	if len(runIDs) == 1 {
+		return s.DB.SetRunCustodyReturned(runIDs[0])
+	}
+	return s.DB.SetRunsCustodyReturned(runIDs)
+}
+
 // finishRecover stamps custody returned and reports the fresh post-recovery
 // truth. changed reports whether this call moved the worktree HEAD. Before the
 // stamp it archives and removes a stale pre-rebase gate branch
 // (archiveStaleSubmittedGateHead), and restores that branch when the stamp
 // fails, so a refused recovery leaves the gate as it found it.
 func (s *Service) finishRecover(ctx context.Context, run *db.Run, changed bool) State {
-	archived := s.archiveStaleSubmittedGateHead(ctx, run)
-	if err := s.DB.SetRunCustodyReturned(run.ID); err != nil {
+	archived, archiveErr := s.archiveStaleSubmittedGateHead(ctx, run)
+	if archiveErr != nil {
+		state, _, _ := s.inspect(ctx)
+		state.Changed = changed
+		state.Safety = "blocked_recover_archive_failed"
+		state.Error = "the stale gate branch could not be safely archived: " + safepath.RedactText(safeurl.RedactText(archiveErr.Error())) + "; custody was not recorded"
+		state.NextAction = nil
+		return state
+	}
+	if err := s.markCustodyReturned([]string{run.ID}); err != nil {
+		var restoreErr error
 		if archived.Reconciled {
-			_ = gate.RestoreReconciledBranch(ctx, s.GateDir, run.Branch, archived)
+			if s.beforeRecoverStaleBranchRestore != nil {
+				s.beforeRecoverStaleBranchRestore()
+			}
+			restoreErr = gate.RestoreReconciledBranch(ctx, s.GateDir, run.Branch, archived)
 		}
 		state, _, _ := s.inspect(ctx)
 		state.Changed = changed
 		state.Safety = "blocked_recover_stamp_failed"
 		state.Error = "the custody return could not be recorded; re-run the recovery"
+		if restoreErr != nil {
+			state.Error += "; restoring the stale gate branch also failed: " + safepath.RedactText(safeurl.RedactText(restoreErr.Error()))
+		}
 		state.NextAction = nil
 		return state
 	}
@@ -1530,48 +1558,54 @@ func (s *Service) finishRecover(ctx context.Context, run *db.Run, changed bool) 
 // moved in between is never deleted. Any other shape, or any error, changes
 // nothing and keeps the earlier behavior: the fresh run reports its own
 // at-risk refusal.
-func (s *Service) archiveStaleSubmittedGateHead(ctx context.Context, run *db.Run) gate.StaleBranchReconciliation {
+func (s *Service) archiveStaleSubmittedGateHead(ctx context.Context, run *db.Run) (gate.StaleBranchReconciliation, error) {
 	var none gate.StaleBranchReconciliation
 	gateDir := strings.TrimSpace(s.GateDir)
 	if gateDir == "" || run == nil || run.SubmittedHeadSHA == nil || run.ReviewApprovedHeadSHA == nil {
-		return none
+		return none, nil
 	}
 	submitted := strings.TrimSpace(*run.SubmittedHeadSHA)
 	reviewed := strings.TrimSpace(*run.ReviewApprovedHeadSHA)
 	recovered := strings.TrimSpace(run.HeadSHA)
 	branch := strings.TrimSpace(run.Branch)
 	if submitted == "" || reviewed == "" || recovered == "" || branch == "" || submitted == recovered {
-		return none
+		return none, nil
 	}
 	if reviewed != recovered && !isAncestor(ctx, gateDir, reviewed, recovered) {
-		return none
+		return none, nil
 	}
 	wd := s.workDir()
 	if current, err := git.CurrentBranch(ctx, wd); err != nil || current != branch {
-		return none
+		return none, nil
 	}
 	if head, err := git.HeadSHA(ctx, wd); err != nil || (head != recovered && !isAncestor(ctx, wd, recovered, head)) {
-		return none
+		return none, nil
 	}
 	gateHead, exists, err := git.DirectRefTarget(ctx, gateDir, "refs/heads/"+branch)
-	if err != nil || !exists || gateHead != submitted {
-		return none
+	if err != nil {
+		return none, fmt.Errorf("inspect stale gate branch %s: %w", branch, err)
+	}
+	if !exists || gateHead != submitted {
+		return none, nil
 	}
 	plan, err := gate.PlanStaleBranchReconciliation(ctx, gateDir, wd, branch, recovered, submitted)
-	if err != nil || !plan.Reconcile || plan.PreviousHead != submitted {
-		return none
+	if err != nil {
+		return none, fmt.Errorf("plan stale gate branch %s archival: %w", branch, err)
+	}
+	if !plan.Reconcile || plan.PreviousHead != submitted {
+		return none, nil
 	}
 	// The recovered head replaces the deleted branch as the gate's record of
 	// this run's work, so it is pinned at the run's create-only recovery
 	// anchor first. A conflicting anchor refuses before any ref is deleted.
 	if err := custody.PreserveRecoveryHead(ctx, gateDir, run.ID, recovered); err != nil {
-		return none
+		return none, fmt.Errorf("preserve recovered head %s before gate archival: %w", recovered, err)
 	}
 	result, err := gate.ApplyStaleBranchReconciliation(ctx, gateDir, plan)
 	if err != nil {
-		return none
+		return none, fmt.Errorf("archive stale gate branch %s: %w", branch, err)
 	}
-	return result
+	return result, nil
 }
 
 // finishKeepLocalRecover stamps custody returned on the preflighted runs.
@@ -1604,12 +1638,31 @@ func (s *Service) preserveKeepLocalCandidates(ctx context.Context, runIDs, candi
 	return nil
 }
 
-func (s *Service) finishKeepLocalRecover(ctx context.Context, state State, runIDs []string) State {
-	if err := s.DB.SetRunsCustodyReturned(runIDs); err != nil {
+func (s *Service) finishKeepLocalRecover(ctx context.Context, run *db.Run, state State, runIDs []string) State {
+	archived, archiveErr := s.archiveStaleSubmittedGateHead(ctx, run)
+	if archiveErr != nil {
+		fresh, _, _ := s.inspect(ctx)
+		fresh.Changed = false
+		fresh.Safety = "blocked_recover_archive_failed"
+		fresh.Error = "the stale gate branch could not be safely archived: " + safepath.RedactText(safeurl.RedactText(archiveErr.Error())) + "; custody was not recorded"
+		fresh.NextAction = nil
+		return fresh
+	}
+	if err := s.markCustodyReturned(runIDs); err != nil {
+		var restoreErr error
+		if archived.Reconciled {
+			if s.beforeRecoverStaleBranchRestore != nil {
+				s.beforeRecoverStaleBranchRestore()
+			}
+			restoreErr = gate.RestoreReconciledBranch(ctx, s.GateDir, run.Branch, archived)
+		}
 		fresh, _, _ := s.inspect(ctx)
 		fresh.Changed = false
 		fresh.Safety = "blocked_recover_stamp_failed"
 		fresh.Error = "the custody return could not be recorded; re-run the recovery"
+		if restoreErr != nil {
+			fresh.Error += "; restoring the stale gate branch also failed: " + safepath.RedactText(safeurl.RedactText(restoreErr.Error()))
+		}
 		fresh.NextAction = nil
 		return fresh
 	}
@@ -2624,6 +2677,18 @@ func (s *Service) classifyCustodyReturned(ctx context.Context, state *State) {
 	state.State = StateCustodyReturned
 	state.Error = ""
 	state.Relation = relationBetween(ctx, s.workDir(), state.Local.Head, state.Pipeline.CurrentHead)
+	if strings.TrimSpace(s.GateDir) == "" {
+		state.Safety = "recovery_required"
+		state.Error = "a fresh pipeline run is blocked because the private gate mirror could not be inspected"
+		state.NextAction = &NextAction{Code: "inspect_and_reconcile_manually", Command: "no-mistakes axi status"}
+		return
+	}
+	if _, err := gate.PlanStaleBranchReconciliation(ctx, s.GateDir, s.workDir(), state.Local.Branch, state.Local.Head, ""); err != nil {
+		state.Safety = "recovery_required"
+		state.Error = "a fresh pipeline run is blocked because the stale private gate branch cannot be safely reconciled: " + safepath.RedactText(safeurl.RedactText(err.Error()))
+		state.NextAction = &NextAction{Code: "inspect_and_reconcile_manually", Command: "no-mistakes axi status"}
+		return
+	}
 	if state.Relation == RelationDiverged {
 		branchRef := "refs/heads/" + state.Local.Branch
 		if strings.TrimSpace(s.GateDir) != "" {

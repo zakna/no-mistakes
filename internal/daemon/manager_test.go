@@ -670,6 +670,42 @@ func waitForStartedBranch(t *testing.T, started <-chan string, branch string) {
 	}
 }
 
+// TestFetchRunDefaultBranchUsesAndCleansARunOwnedRef pins the freshly fetched
+// SHA without updating the origin-tracking ref shared by gate worktrees.
+func TestFetchRunDefaultBranchUsesAndCleansARunOwnedRef(t *testing.T) {
+	p, d := startTestDaemonWithSteps(t, func() []pipeline.Step { return nil })
+	const repoID = "trusted-default-run-ref"
+	repo, headSHA := setupTestGitRepo(t, p, d, repoID)
+	gateDir := p.RepoDir(repoID)
+	gitCmd(t, gateDir, "update-ref", "refs/remotes/origin/main", headSHA)
+
+	advanced := t.TempDir()
+	gitCmd(t, filepath.Dir(advanced), "clone", "--branch", "main", gateDir, advanced)
+	gitCmd(t, advanced, "config", "user.name", "Test")
+	gitCmd(t, advanced, "config", "user.email", "test@test.com")
+	if err := os.WriteFile(filepath.Join(advanced, "test.txt"), []byte("new default head\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, advanced, "add", "test.txt")
+	gitCmd(t, advanced, "commit", "-m", "advance default branch")
+	gitCmd(t, advanced, "push", "origin", "HEAD:refs/heads/main")
+	newHead := gitOutput(t, advanced, "rev-parse", "HEAD")
+
+	got, err := fetchRunDefaultBranch(context.Background(), gateDir, repo, "run-owned-ref-test")
+	if err != nil {
+		t.Fatalf("fetchRunDefaultBranch: %v", err)
+	}
+	if got != newHead {
+		t.Fatalf("trusted SHA = %s, want freshly fetched head %s", got, newHead)
+	}
+	if tracking, err := git.ResolveRef(context.Background(), gateDir, "refs/remotes/origin/main"); err != nil || tracking != headSHA {
+		t.Fatalf("shared origin tracking ref = %s, err %v; want unchanged prior head %s", tracking, err, headSHA)
+	}
+	if _, err := git.ResolveRef(context.Background(), p.RepoDir(repoID), "refs/no-mistakes/trusted-default/run-owned-ref-test"); err == nil {
+		t.Fatal("trusted fetch left its run-owned private ref behind")
+	}
+}
+
 // TestPushReceivedConcurrentDifferentBranchRunsAvoidSharedConfigLock fires two
 // branch pushes for the same repo at the same time so both runs hit worktree
 // creation and git-identity setup concurrently. All runs share one gate bare

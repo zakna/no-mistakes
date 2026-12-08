@@ -42,6 +42,25 @@ func TestCreateIssue_PassesTheBodyOnStdinAndReturnsTheURL(t *testing.T) {
 	}
 }
 
+func TestAddIssueComment_PassesBodyOnStdinAndScopesTheRepository(t *testing.T) {
+	const body = "Approval reason with quotes: \"keep this visible\""
+	host := issueTestHost(t, map[string]githubTestResponse{
+		`gh issue comment 19 --repo zakna/tracker --body-file -`: {wantStdin: body},
+	})
+	if err := host.AddIssueComment(context.Background(), "zakna/tracker", "19", body); err != nil {
+		t.Fatalf("AddIssueComment() error = %v", err)
+	}
+}
+
+func TestAddIssueComment_RejectsInvalidIssueNumbers(t *testing.T) {
+	host := issueTestHost(t, nil)
+	for _, number := range []string{"", "0", "-1", "19 --repo other/repo"} {
+		if err := host.AddIssueComment(context.Background(), "zakna/tracker", number, "body"); err == nil {
+			t.Errorf("AddIssueComment(number=%q) succeeded, want validation error", number)
+		}
+	}
+}
+
 // A finding description can itself contain a URL, so the LAST URL line is the
 // issue, never the first.
 func TestCreateIssue_TakesTheLastURLLine(t *testing.T) {
@@ -79,6 +98,9 @@ func TestIssueCalls_RefuseAnEmptyTargetRepository(t *testing.T) {
 	}
 	if _, err := host.EnsureLabels(ctx, "", []scm.Label{{Name: "defect"}}); err == nil {
 		t.Fatal("EnsureLabels with no repo must fail")
+	}
+	if err := host.AddIssueComment(ctx, "", "12", "body"); err == nil {
+		t.Fatal("AddIssueComment with no repo must fail")
 	}
 	if _, err := host.FindIssueByMarker(ctx, "", "marker"); err == nil {
 		t.Fatal("FindIssueByMarker with no repo must fail")

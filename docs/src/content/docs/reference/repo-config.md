@@ -835,7 +835,7 @@ Continuity is proven when the repaired head is the run's durably review-approved
 
 CI repair publication uses the same settlement order as Push. The [CI step reference](/no-mistakes/reference/pipeline-steps/#ci) owns the publication and retry behavior.
 
-**Merge-conflict repairs always revalidate, under either setting.** They are not carved out - they simply always land in the cannot-be-proven half. A conflict repair rebases, so the repaired head is never a descendant of the reviewed head; resolving a conflict changes the commit's patch-id; and no content-based guard can separate "rebased and resolved" from "dropped the work". Revalidating is what keeps that safe: the rewritten head is not published until Review has approved it, so the reviewed commits stay on the remote in the meantime.
+**Merge-conflict repairs do not always revalidate.** A linear branch with rebase strategy uses a rebase repair; because that repair cannot prove continuity with the reviewed head, it is held and revalidated from Review before publication. If the branch already carries merge commits or `rebase.strategy: merge` is selected, conflict repair merges the base instead: the reviewed head remains an ancestor, so the merge repair can be published without revalidating under the default setting. Setting `ci.revalidate_repairs: true` still revalidates every repair.
 
 Provenance is deliberately not accepted as a substitute for that proof. In the reproduction this rule exists for, the repair that deleted a reviewed commit was authored by no-mistakes' own CI repair agent: it reset to the rebase base, left a clean tree, and the pipeline reported success while the remote lost the work. Who wrote a repair says nothing about what it did to the reviewed commits.
 
@@ -844,7 +844,8 @@ The tradeoff `true` buys is cost against an unreviewed repair:
 | | `false` (default) | `true` |
 |---|---|---|
 | Ordinary repair that builds on the reviewed head | published immediately, one agent round | revalidated: one agent round plus a full Review, Test, Document, Lint, Push, PR pass |
-| Merge-conflict repair | revalidated | revalidated |
+| Linear rebase conflict repair | revalidated | revalidated |
+| Merge-based conflict repair (`rebase.strategy: merge` or existing merge commits) | published after merge | revalidated |
 | Ordinary repair is reviewed before it reaches the PR | no | yes |
 | Steps that re-run when a repair revalidates | Review onward; Intent and Rebase do not | same |
 | Run identity | unchanged; a restart is a same-run rewind | same |
@@ -924,7 +925,7 @@ The two differ in what survives the integration, which matters in three places:
 | Evidence of what a conflict resolution did | none; the result is just commits | the merge commit's two parents and their merge base |
 | Cost | none | one merge commit per integration |
 
-Integration publishes as a fast-forward under `merge`. A CI merge-conflict repair is the exception: it rebases onto the base branch whichever strategy is set, so that repair still force-pushes and still revalidates in full.
+Integration publishes as a fast-forward under `merge`. CI conflict repair also merges the base when the branch already carries merge commits or `rebase.strategy: merge` is selected; the reviewed head remains an ancestor, so the merge repair can be published without revalidating under the default setting. A linear rebase repair still revalidates because it cannot prove continuity with the reviewed head.
 
 **Continuity.** The CI step publishes a repair without a full revalidation cycle only when it can prove the repaired head continues the reviewed head (see [`ci.revalidate_repairs`](#cirevalidate_repairs)). Under `merge` that proof is plain ancestry, because the reviewed head is a parent. Under `rebase` there is nothing to prove it with.
 

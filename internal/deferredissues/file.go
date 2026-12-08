@@ -3,9 +3,12 @@ package deferredissues
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/safepath"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -16,6 +19,7 @@ import (
 // cannot.
 type Store interface {
 	FiledDeferredFindingIssue(issueRepo, fingerprint string) (*db.DeferredFindingIssue, error)
+	DeferredFindingIssuesByRun(runID string) ([]*db.DeferredFindingIssue, error)
 	RecordDeferredFindingIssue(record db.DeferredFindingIssue) (*db.DeferredFindingIssue, error)
 }
 
@@ -80,7 +84,20 @@ func (r Result) LogLine() string {
 		return fmt.Sprintf("deferred finding %s (%s) filed as %s", r.FindingID, r.Severity, r.IssueURL)
 	case db.DeferredIssueSkipped:
 		if r.IssueURL != "" {
-			return fmt.Sprintf("deferred finding %s (%s) already filed as %s; skipped", r.FindingID, r.Severity, r.IssueURL)
+			base := fmt.Sprintf("deferred finding %s (%s) already filed as %s; skipped", r.FindingID, r.Severity, r.IssueURL)
+			if strings.HasPrefix(r.Detail, approvalReasonCommentAttemptPrefix) {
+				status := strings.TrimPrefix(r.Detail, approvalReasonCommentAttemptPrefix)
+				if status == "posted" {
+					return base + "; approval reason comment added"
+				}
+				if strings.HasPrefix(status, "failed: ") {
+					return base + "; approval reason comment failed: " + strings.TrimPrefix(status, "failed: ")
+				}
+			}
+			if r.Detail != "" && r.Detail != "already filed" && r.Detail != "already filed on the forge" {
+				return base + "; " + r.Detail
+			}
+			return base
 		}
 		return fmt.Sprintf("deferred finding %s (%s) not filed: %s", r.FindingID, r.Severity, r.Detail)
 	default:
@@ -135,18 +152,22 @@ func (f *Filer) File(ctx context.Context, req Request) []Result {
 	}
 
 	// Duplicates are settled before the impact call so a batch that is entirely
-	// already-filed costs no agent tokens.
+	// already-filed costs no agent tokens. Approval-reason comments are also
+	// bounded to one attempt per existing issue in this run.
+	commentedIssues := f.approvalReasonCommentAttempts(req.RunID, req.GateReason)
 	pending := make([]types.Finding, 0, len(req.Findings))
 	preset := make(map[string]Result, len(req.Findings))
 	for _, finding := range req.Findings {
 		fingerprint := Fingerprint(req.IssueRepo, finding)
 		existing, err := f.Store.FiledDeferredFindingIssue(req.IssueRepo, fingerprint)
 		if err == nil && existing != nil {
-			preset[finding.ID] = Result{FindingID: finding.ID, Severity: finding.Severity, Outcome: db.DeferredIssueSkipped, IssueURL: existing.IssueURL, Detail: "already filed"}
+			result := Result{FindingID: finding.ID, Severity: finding.Severity, Outcome: db.DeferredIssueSkipped, IssueURL: existing.IssueURL, Detail: "already filed"}
+			preset[finding.ID] = f.addApprovalReasonComment(ctx, req, result, commentedIssues)
 			continue
 		}
 		if url, searchErr := f.Issues.FindIssueByMarker(ctx, req.IssueRepo, Marker(fingerprint)); searchErr == nil && url != "" {
-			preset[finding.ID] = Result{FindingID: finding.ID, Severity: finding.Severity, Outcome: db.DeferredIssueSkipped, IssueURL: url, Detail: "already filed on the forge"}
+			result := Result{FindingID: finding.ID, Severity: finding.Severity, Outcome: db.DeferredIssueSkipped, IssueURL: url, Detail: "already filed on the forge"}
+			preset[finding.ID] = f.addApprovalReasonComment(ctx, req, result, commentedIssues)
 			continue
 		}
 		if !meetsMinimumSeverity(finding, req.MinSeverity) {
@@ -186,6 +207,75 @@ func (f *Filer) File(ctx context.Context, req Request) []Result {
 
 // assess runs the single impact call. Any failure downgrades the whole batch to
 // an unassessed impact instead of blocking the filing.
+func (f *Filer) approvalReasonCommentAttempts(runID, reason string) map[string]bool {
+	attempted := make(map[string]bool)
+	if strings.TrimSpace(reason) == "" || strings.TrimSpace(runID) == "" || f.Store == nil {
+		return attempted
+	}
+	records, err := f.Store.DeferredFindingIssuesByRun(runID)
+	if err != nil {
+		if f.Log != nil {
+			f.Log("deferred findings: existing approval-reason comments could not be checked: " + safepath.RedactText(safeurl.RedactText(err.Error())))
+		}
+		attempted[approvalReasonCommentHistoryUnavailable] = true
+		return attempted
+	}
+	for _, record := range records {
+		if record != nil && record.IssueURL != "" && strings.HasPrefix(record.Detail, approvalReasonCommentAttemptPrefix) {
+			attempted[record.IssueURL] = true
+		}
+	}
+	return attempted
+}
+
+func (f *Filer) addApprovalReasonComment(ctx context.Context, req Request, result Result, attempted map[string]bool) Result {
+	if strings.TrimSpace(req.GateReason) == "" {
+		return result
+	}
+	if attempted[approvalReasonCommentHistoryUnavailable] {
+		result.Detail = "already filed; approval reason comment skipped because this run's comment history is unavailable"
+		return result
+	}
+	if result.IssueURL == "" {
+		result.Detail = "already filed; approval reason comment skipped because its URL is unavailable"
+		return result
+	}
+	if attempted[result.IssueURL] {
+		result.Detail = "already filed; approval reason comment already attempted for this run"
+		return result
+	}
+	attempted[result.IssueURL] = true
+	number := issueNumberFromURL(result.IssueURL)
+	if number == "" {
+		result.Detail = "already filed; approval reason comment failed because the existing issue URL has no valid issue number"
+		return result
+	}
+	body := "Approval reason from no-mistakes run " + strings.TrimSpace(req.RunID) + ": " + GateReasonText(req.GateReason)
+	if err := f.Issues.AddIssueComment(ctx, req.IssueRepo, number, body); err != nil {
+		result.Detail = approvalReasonCommentAttemptPrefix + "failed: " + safepath.RedactText(safeurl.RedactText(err.Error()))
+		return result
+	}
+	result.Detail = approvalReasonCommentAttemptPrefix + "posted"
+	return result
+}
+
+func issueNumberFromURL(issueURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(issueURL))
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	if len(parts) < 2 || parts[len(parts)-2] != "issues" {
+		return ""
+	}
+	number := parts[len(parts)-1]
+	parsedNumber, err := strconv.ParseUint(number, 10, 64)
+	if err != nil || parsedNumber == 0 {
+		return ""
+	}
+	return number
+}
+
 func (f *Filer) assess(ctx context.Context, findings []types.Finding) map[string]Assessment {
 	if f.Impact == nil || len(findings) == 0 {
 		return nil

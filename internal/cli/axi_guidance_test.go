@@ -20,15 +20,16 @@ import (
 
 // canonicalStaleMonitorPhrases are the load-bearing claims of the corrected
 // "PR fell behind / conflicted after checks pass" guidance: the live CI monitor
-// auto-rebases and re-pushes such a PR, so the agent runs no command and never
-// hand-rebases, and `no-mistakes rerun` is only the dead-monitor recovery,
+// repairs linear branches by rebasing and merge branches by merging the base,
+// then re-pushes without agent action; `no-mistakes rerun` is only dead-monitor recovery,
 // subject to its clean caller-head check.
 var canonicalStaleMonitorPhrases = []string{
 	"never hand-rebase",
 	"revalidates from Review",
 	"cannot prove continuity with the reviewed head",
-	"merge repair can be published without revalidating",
-	"re-pushes",
+	"merge commits",
+	"without revalidating",
+	"re-push",
 	"no-mistakes rerun",
 }
 

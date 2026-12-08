@@ -39,10 +39,13 @@ func installFakePiSequence(t *testing.T, fakeDir string, replies ...string) {
 [ "$1" = "--version" ] && { echo 0.99.1; exit 0; }
 cat >/dev/null
 dir='%s'
+while ! mkdir "$dir/calls.lock" 2>/dev/null; do sleep 0.01; done
 n=$(cat "$dir/calls" 2>/dev/null || echo 0)
 n=$((n + 1))
-printf '%%s' "$n" > "$dir/calls"
+printf '%%s' "$n" > "$dir/calls.tmp.$$"
+mv "$dir/calls.tmp.$$" "$dir/calls"
 cat "$dir/reply-$n.jsonl"
+rmdir "$dir/calls.lock"
 `, fakeDir)
 	if err := os.WriteFile(filepath.Join(fakeDir, "pi"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)

@@ -12,8 +12,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"strings"
 
+	"github.com/kunchenguid/no-mistakes/internal/safepath"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -31,6 +33,13 @@ const (
 // The version lets the format change later without breaking a reader of the
 // older shape.
 const markerPrefix = "<!-- no-mistakes-finding: v1 "
+
+const (
+	approvalReasonCommentAttemptPrefix      = "approval reason comment attempted: "
+	approvalReasonCommentHistoryUnavailable = "\x00comment-history-unavailable"
+)
+
+var activeGitHubReference = regexp.MustCompile(`(^|[^A-Za-z0-9_\\])(@[A-Za-z0-9][A-Za-z0-9-]*|#[0-9]+)`)
 
 // Impact levels recorded by the first triage.
 const (
@@ -115,7 +124,7 @@ func Title(finding types.Finding) string {
 	if text == "" {
 		text = "review finding with no description"
 	}
-	return fmt.Sprintf("[no-mistakes] %s: %s", severity, text)
+	return issueText(fmt.Sprintf("[no-mistakes] %s: %s", severity, text))
 }
 
 func normalizeSpaceKeepCase(text string) string {
@@ -145,41 +154,68 @@ type BodyInput struct {
 func Body(in BodyInput) string {
 	var b strings.Builder
 	b.WriteString("## Finding\n")
-	b.WriteString(strings.TrimSpace(in.Finding.Description))
+	b.WriteString(issueText(strings.TrimSpace(in.Finding.Description)))
 	b.WriteString("\n\n## First triage\n")
-	fmt.Fprintf(&b, "- Severity: %s\n", strings.TrimSpace(in.Finding.Severity))
+	fmt.Fprintf(&b, "- Severity: %s\n", issueText(strings.TrimSpace(in.Finding.Severity)))
 	impact := strings.TrimSpace(in.Impact)
 	if impact == "" {
 		impact = ImpactUnassessed
 	}
 	if why := strings.TrimSpace(in.ImpactWhy); why != "" {
-		fmt.Fprintf(&b, "- Impact: %s - %s\n", impact, why)
+		fmt.Fprintf(&b, "- Impact: %s - %s\n", issueText(impact), issueText(why))
 	} else {
-		fmt.Fprintf(&b, "- Impact: %s\n", impact)
+		fmt.Fprintf(&b, "- Impact: %s\n", issueText(impact))
 	}
 	b.WriteString("\n## Where\n")
 	if location := location(in.Finding); location != "" {
-		fmt.Fprintf(&b, "- Location: `%s`\n", location)
+		fmt.Fprintf(&b, "- Location: `%s`\n", issueText(location))
 	}
-	fmt.Fprintf(&b, "- Gate answer: %s\n", strings.TrimSpace(in.GateAnswer))
+	fmt.Fprintf(&b, "- Gate answer: %s\n", issueText(strings.TrimSpace(in.GateAnswer)))
 	if reason := GateReasonText(in.GateReason); reason != "" {
 		fmt.Fprintf(&b, "  - Reason: %s\n", reason)
 	}
-	fmt.Fprintf(&b, "- Run: %s\n", strings.TrimSpace(in.RunID))
-	fmt.Fprintf(&b, "- Branch: %s\n", strings.TrimSpace(in.Branch))
-	fmt.Fprintf(&b, "- Head commit: %s\n", strings.TrimSpace(in.HeadSHA))
+	fmt.Fprintf(&b, "- Run: %s\n", issueText(strings.TrimSpace(in.RunID)))
+	fmt.Fprintf(&b, "- Branch: %s\n", issueText(strings.TrimSpace(in.Branch)))
+	fmt.Fprintf(&b, "- Head commit: %s\n", issueText(strings.TrimSpace(in.HeadSHA)))
 	b.WriteString("\n## Triage\n")
 	b.WriteString("- [ ] Confirmed\n- [ ] Priority set\n- [ ] Planned\n\nNotes:\n\n")
 	b.WriteString(Marker(in.Fingerprint))
 	b.WriteString("\n")
-	return b.String()
+	return safepath.RedactText(b.String())
 }
 
 // GateReasonText prepares an operator's gate reason for the issue body: one
-// line, so it stays inside its list item, and with credentials in URLs
-// redacted, because the issue may be public.
+// line, with URL credentials and home paths redacted, and with active GitHub
+// mentions and issue references disabled because the issue may be public.
 func GateReasonText(reason string) string {
-	return safeurl.RedactText(strings.Join(strings.Fields(reason), " "))
+	return issueText(strings.Join(strings.Fields(reason), " "))
+}
+
+func issueText(text string) string {
+	text = safepath.RedactText(safeurl.RedactText(text))
+	matches := activeGitHubReference.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return text
+	}
+	var b strings.Builder
+	last := 0
+	for _, match := range matches {
+		tokenStart, tokenEnd := match[4], match[5]
+		if insideURL(text, tokenStart) {
+			continue
+		}
+		b.WriteString(text[last:tokenStart])
+		b.WriteByte('\\')
+		b.WriteString(text[tokenStart:tokenEnd])
+		last = tokenEnd
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+func insideURL(text string, index int) bool {
+	scheme := strings.LastIndex(text[:index], "://")
+	return scheme >= 0 && !strings.ContainsAny(text[scheme:], " \t\r\n")
 }
 
 func location(finding types.Finding) string {
