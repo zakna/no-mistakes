@@ -1274,18 +1274,36 @@ func resolveRerunHead(ctx context.Context, gateDir, branch string, latest *db.Ru
 	return "", fmt.Errorf("refusing rerun from stale gate head %s: terminal run %s recorded unpublished head %s, but that head is unavailable; inspect with `no-mistakes axi status` and reconcile custody first", gateHead, latest.ID, latest.HeadSHA)
 }
 
-// fetchRunDefaultBranch fetches the trusted branch from the refreshed
-// registration when it differs from the gate worktree's inherited origin. It
-// updates only the run worktree's existing origin tracking ref and never
-// rewrites clone or gate remote configuration. When the values agree after
-// redaction, origin remains authoritative so embedded credentials retained in
-// the gate can still authenticate without ever entering the database.
-func fetchRunDefaultBranch(ctx context.Context, workDir string, repo *db.Repo) error {
-	originURL, err := git.GetRemoteURL(ctx, workDir, "origin")
-	if !repo.URLsVerified || (err == nil && safeurl.Redact(originURL) == repo.UpstreamURL) {
-		return git.FetchRemoteBranch(ctx, workDir, "origin", repo.DefaultBranch)
+// fetchRunDefaultBranch fetches the freshly registered default branch into a
+// run-owned private ref and returns its exact SHA. Run worktrees share the
+// gate's refs, so updating refs/remotes/origin/<branch> in parallel startups
+// races on one ref lock and can make a trusted-config fetch fail. When the
+// origin URL still matches the verified upstream, origin remains authoritative
+// so embedded credentials retained in the gate can authenticate without ever
+// entering the database.
+func fetchRunDefaultBranch(ctx context.Context, workDir string, repo *db.Repo, runID string) (string, error) {
+	if strings.TrimSpace(runID) == "" {
+		return "", fmt.Errorf("trusted default-branch fetch requires a run id")
 	}
-	return git.FetchRemoteBranchToRef(ctx, workDir, repo.UpstreamURL, repo.DefaultBranch, "refs/remotes/origin/"+repo.DefaultBranch)
+	privateRef := "refs/no-mistakes/trusted-default/" + runID
+	defer func() {
+		_, _ = git.Run(context.WithoutCancel(ctx), workDir, "update-ref", "--no-deref", "-d", privateRef)
+	}()
+	originURL, err := git.GetRemoteURL(ctx, workDir, "origin")
+	var fetchErr error
+	if !repo.URLsVerified || (err == nil && safeurl.Redact(originURL) == repo.UpstreamURL) {
+		fetchErr = git.FetchRemoteBranchToPrivateRef(ctx, workDir, "origin", repo.DefaultBranch, privateRef)
+	} else {
+		fetchErr = git.FetchRemoteBranchToPrivateRef(ctx, workDir, repo.UpstreamURL, repo.DefaultBranch, privateRef)
+	}
+	if fetchErr != nil {
+		return "", fetchErr
+	}
+	sha, err := git.ResolveRef(ctx, workDir, privateRef)
+	if err != nil {
+		return "", fmt.Errorf("resolve trusted default-branch ref: %w", err)
+	}
+	return sha, nil
 }
 
 // fetchTrustedDefaultBranchSHA imports the live default branch into a
@@ -1592,11 +1610,9 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 	// branch has already removed - silently running stale shell.
 	var trustedSHA string
 	if repo.DefaultBranch != "" {
-		fetchErr := fetchRunDefaultBranch(ctx, wtDir, repo)
+		sha, fetchErr := fetchRunDefaultBranch(ctx, wtDir, repo, run.ID)
 		if fetchErr != nil {
-			slog.Warn("failed to fetch default branch into worktree; trusted config disabled (commands/agent from pushed branch will be dropped)", "run_id", run.ID, "branch", repo.DefaultBranch, "error", fetchErr)
-		} else if sha, err := git.ResolveRef(ctx, wtDir, "refs/remotes/origin/"+repo.DefaultBranch); err != nil {
-			slog.Warn("failed to resolve fetched default-branch ref; trusted config disabled", "run_id", run.ID, "branch", repo.DefaultBranch, "error", err)
+			slog.Warn("failed to fetch trusted default branch; trusted config disabled (commands/agent from pushed branch will be dropped)", "run_id", run.ID, "branch", repo.DefaultBranch, "error", fetchErr)
 		} else {
 			trustedSHA = sha
 		}

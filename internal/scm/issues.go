@@ -39,6 +39,9 @@ type IssueHost interface {
 	// CreateIssue opens one issue. Labels that do not exist are the caller's
 	// problem: use EnsureLabels first.
 	CreateIssue(ctx context.Context, content IssueContent) (*Issue, error)
+	// AddIssueComment adds one comment to an existing issue number in repo.
+	// The target repository remains explicit; callers must never let gh infer it.
+	AddIssueComment(ctx context.Context, repo, number, body string) error
 	// EnsureLabels creates the labels that are missing from repo and leaves the
 	// ones that exist untouched, including their color and description. It
 	// returns the names it could not ensure rather than an error, so a caller

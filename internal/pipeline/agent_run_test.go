@@ -221,11 +221,12 @@ func TestRunAgent_CapEqualToTheSilentBudgetIsReportedAsTheCap(t *testing.T) {
 
 func TestRunAgent_StreamingAgentHitsTheWorkingCap(t *testing.T) {
 	t.Parallel()
-	const stall = 40 * time.Millisecond
+	const stall = time.Second
 	ag := &hangingAgent{
 		name: "never-finishes",
 		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
-			tick := time.NewTicker(2 * time.Millisecond)
+			opts.OnChunk("stream started\n")
+			tick := time.NewTicker(5 * time.Millisecond)
 			defer tick.Stop()
 			for {
 				select {
@@ -240,7 +241,7 @@ func TestRunAgent_StreamingAgentHitsTheWorkingCap(t *testing.T) {
 	sctx := &StepContext{
 		Ctx:    context.Background(),
 		Agent:  ag,
-		Config: &config.Config{AgentTimeout: stall, AgentWorkingTimeout: 60 * time.Millisecond},
+		Config: &config.Config{AgentTimeout: stall, AgentWorkingTimeout: 2 * time.Second},
 	}
 
 	start := time.Now()
@@ -252,14 +253,14 @@ func TestRunAgent_StreamingAgentHitsTheWorkingCap(t *testing.T) {
 	if !strings.Contains(err.Error(), "last produced output") {
 		t.Fatalf("error = %q, want a busy-agent diagnosis at the still-working cap", err)
 	}
-	if !strings.Contains(err.Error(), "agent timed out at its 60ms still-working cap (silent budget 40ms; ran ") {
+	if !strings.Contains(err.Error(), "agent timed out at its 2s still-working cap (silent budget 1s; ran ") {
 		t.Fatalf("error = %q, want the still-working cap named as the bound", err)
 	}
-	if elapsed < stall {
-		t.Fatalf("busy agent cut after %s, want to pass the %s stall budget", elapsed, stall)
+	if !regexp.MustCompile(`\(\d+ observed\)$`).MatchString(err.Error()) {
+		t.Fatalf("error = %q, want measured output activity before the cap", err)
 	}
-	if elapsed > 500*time.Millisecond {
-		t.Fatalf("busy agent hung for %s, want a bounded still-working-cap fail", elapsed)
+	if elapsed > 8*time.Second {
+		t.Fatalf("busy agent hung for %s, want the agent's still-working cap to stop it", elapsed)
 	}
 }
 

@@ -156,6 +156,85 @@ func TestCIStep_ForgeConflictIsVerifiedWithMergeTree(t *testing.T) {
 // never by a rebase. A rebase drops the merge commit, so the repaired head no
 // longer descends from the reviewed head and the repair must revalidate from
 // Review; a merge keeps the reviewed head as a parent and publishes directly.
+func TestCIStep_ConflictRepairOnMergeBranchStillFixesOtherSelectedFindings(t *testing.T) {
+	dir, upstream, baseSHA, headSHA, baseTip := mergeBranchRepo(t, true)
+
+	var prompts []string
+	ag := &mockAgent{name: "test", runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
+		prompts = append(prompts, opts.Prompt)
+		if len(prompts) == 1 {
+			if _, err := os.Stat(filepath.Join(opts.CWD, ".git", "MERGE_HEAD")); err != nil {
+				return nil, err
+			}
+			writeTestFile(t, opts.CWD, "shared.txt", "base rewrote this line\nfeature\n")
+			gitCmd(t, opts.CWD, "add", "shared.txt")
+			gitCmd(t, opts.CWD, "commit", "--no-edit")
+			return &agent.Result{Output: []byte(`{"summary":"merged the base"}`)}, nil
+		}
+		writeTestFile(t, opts.CWD, "other.txt", "selected finding fixed\n")
+		return &agent.Result{Output: []byte(`{"summary":"fixed the selected finding"}`)}, nil
+	}}
+
+	prURL := "https://github.com/test/repo/pull/42"
+	sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Env = append(fakeCIGHMergeable(t, "OPEN", `[{"name":"build","state":"SUCCESS","bucket":"pass"}]`, "CONFLICTING"),
+		"FAKE_CLI_PR_HEAD_SHA="+headSHA,
+		`FAKE_CLI_PR_LIST_JSON=[{"number":42,"url":"https://github.com/test/repo/pull/42","baseRefName":"main"}]`,
+	)
+	sctx.Run.PRURL = &prURL
+	sctx.Run.Branch = "refs/heads/feature"
+	sctx.Repo.UpstreamURL = "https://github.com/test/repo"
+	sctx.Repo.DefaultBranch = "main"
+	sctx.Config.CITimeout = 30 * time.Second
+	sctx.Config.AutoFix = config.AutoFix{CI: 1}
+	if err := sctx.DB.UpdateRunReviewApprovedHeadSHA(sctx.Run.ID, headSHA); err != nil {
+		t.Fatal(err)
+	}
+	sctx.Run.ReviewApprovedHeadSHA = &headSHA
+	if err := sctx.DB.UpdateRunPushBinding(sctx.Run.ID, db.PushBinding{
+		HeadSHA: headSHA, TargetKind: "upstream",
+		TargetFingerprint: branchsync.TargetFingerprint(upstream), Ref: "refs/heads/feature",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	targets := ciTargetsFor(nil, true)
+	targets.Findings.Items = append(targets.Findings.Items, Finding{
+		ID: "user-1", Severity: types.FindingSeverityError, Action: types.ActionAutoFix,
+		File: "other.txt", Description: "RETRO-SELECTED-FINDING rewrite other.txt",
+	})
+	host, skip := buildHost(sctx, scm.ProviderGitHub)
+	if host == nil {
+		t.Fatal(skip)
+	}
+	pr := &scm.PR{Number: "42", URL: prURL, BaseBranch: "main"}
+	repair, err := (&CIStep{}).autoFixCI(sctx, host, pr, targets)
+	if err != nil {
+		t.Fatalf("conflict repair: %v", err)
+	}
+	if len(prompts) != 2 {
+		t.Fatalf("agent turns = %d, want conflict resolution plus selected-finding repair", len(prompts))
+	}
+	if !strings.Contains(prompts[1], "RETRO-SELECTED-FINDING") {
+		t.Fatalf("follow-up fix prompt omitted the selected finding: %s", prompts[1])
+	}
+	if strings.Contains(prompts[1], "Do not modify any files that don't have conflicts") {
+		t.Fatalf("follow-up fix prompt retained the conflict-only restriction: %s", prompts[1])
+	}
+	if got := gitCmd(t, dir, "show", "HEAD:other.txt"); got != "selected finding fixed" {
+		t.Fatalf("selected file content = %q, want the selected finding fixed", got)
+	}
+	if !repair.HeadAdvanced || repair.Revalidate {
+		t.Fatalf("repair = %+v, want the merge repair plus selected finding fix to preserve review continuity", repair)
+	}
+	if _, err := gitCmdErr(dir, "merge-base", "--is-ancestor", headSHA, gitCmd(t, dir, "rev-parse", "HEAD")); err != nil {
+		t.Fatalf("repair rewrote the reviewed head: %v", err)
+	}
+	if _, err := gitCmdErr(dir, "merge-base", "--is-ancestor", baseTip, gitCmd(t, dir, "rev-parse", "HEAD")); err != nil {
+		t.Fatalf("repair did not retain the base tip: %v", err)
+	}
+}
+
 func TestCIStep_ConflictRepairOnMergeBranchMerges(t *testing.T) {
 	dir, upstream, baseSHA, headSHA, baseTip := mergeBranchRepo(t, true)
 

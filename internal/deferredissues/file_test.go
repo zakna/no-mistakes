@@ -29,6 +29,17 @@ func (s *fakeStore) FiledDeferredFindingIssue(issueRepo, fingerprint string) (*d
 	return s.filed[issueRepo+"/"+fingerprint], nil
 }
 
+func (s *fakeStore) DeferredFindingIssuesByRun(runID string) ([]*db.DeferredFindingIssue, error) {
+	var records []*db.DeferredFindingIssue
+	for _, record := range s.recorded {
+		if record.RunID == runID {
+			copy := record
+			records = append(records, &copy)
+		}
+	}
+	return records, nil
+}
+
 func (s *fakeStore) RecordDeferredFindingIssue(record db.DeferredFindingIssue) (*db.DeferredFindingIssue, error) {
 	if s.writeErr != nil {
 		return nil, s.writeErr
@@ -41,16 +52,19 @@ func (s *fakeStore) RecordDeferredFindingIssue(record db.DeferredFindingIssue) (
 }
 
 type fakeIssues struct {
-	created    []scm.IssueContent
-	ensured    [][]scm.Label
-	missing    []string
-	createErr  error
-	ensureErr  error
-	markerHit  string
-	markerErr  error
-	permission bool
-	permErr    error
-	permCalls  int
+	created      []scm.IssueContent
+	comments     []string
+	commentCalls int
+	commentErr   error
+	ensured      [][]scm.Label
+	missing      []string
+	createErr    error
+	ensureErr    error
+	markerHit    string
+	markerErr    error
+	permission   bool
+	permErr      error
+	permCalls    int
 }
 
 func (f *fakeIssues) CreateIssue(_ context.Context, content scm.IssueContent) (*scm.Issue, error) {
@@ -64,6 +78,15 @@ func (f *fakeIssues) CreateIssue(_ context.Context, content scm.IssueContent) (*
 func (f *fakeIssues) EnsureLabels(_ context.Context, _ string, labels []scm.Label) ([]string, error) {
 	f.ensured = append(f.ensured, labels)
 	return f.missing, f.ensureErr
+}
+
+func (f *fakeIssues) AddIssueComment(_ context.Context, _, _, body string) error {
+	f.commentCalls++
+	if f.commentErr != nil {
+		return f.commentErr
+	}
+	f.comments = append(f.comments, body)
+	return nil
 }
 
 func (f *fakeIssues) FindIssueByMarker(_ context.Context, _, _ string) (string, error) {
@@ -483,6 +506,59 @@ func TestFile_NoGateReasonPrintsTheGateAnswerAlone(t *testing.T) {
 	body := issues.created[0].Body
 	if !strings.Contains(body, "- Gate answer: approved without fix\n- Run: run-1\n") || strings.Contains(body, "Reason:") {
 		t.Fatalf("body with no reason changed shape:\n%s", body)
+	}
+}
+
+func TestBody_RedactsHomePathsAndDisablesActiveReferences(t *testing.T) {
+	home := "/home/no-mistakes-test-user"
+	t.Setenv("HOME", home)
+	finding := warning("1", "internal/a.go", "See "+home+"/log.txt @bob #27")
+	body := Body(BodyInput{
+		Finding: finding, GateAnswer: GateApproved,
+		GateReason: "See " + home + "/private/reason.txt; notify @bob and link #27; URL https://example.com/page#27",
+	})
+	title := Title(finding)
+	for name, text := range map[string]string{"body": body, "title": title} {
+		if strings.Contains(text, home) {
+			t.Errorf("%s published the home path: %q", name, text)
+		}
+		if !strings.Contains(text, `\@bob`) || !strings.Contains(text, `\#27`) {
+			t.Errorf("%s did not escape active references: %q", name, text)
+		}
+		neutral := strings.ReplaceAll(text, "https://example.com/page#27", "")
+		neutral = strings.ReplaceAll(strings.ReplaceAll(neutral, `\@bob`, ""), `\#27`, "")
+		if strings.Contains(neutral, "@bob") || strings.Contains(neutral, "#27") {
+			t.Errorf("%s still contains an active mention or issue reference: %q", name, text)
+		}
+	}
+	if !strings.Contains(body, "~/log.txt") || !strings.Contains(body, "~/private/reason.txt") {
+		t.Fatalf("body did not retain readable redacted paths: %q", body)
+	}
+	if !strings.Contains(body, "https://example.com/page#27") {
+		t.Fatalf("body damaged a URL fragment while disabling issue references: %q", body)
+	}
+}
+
+func TestFile_ExistingIssueGetsOneApprovalReasonCommentPerRun(t *testing.T) {
+	store, issues := newFakeStore(), &fakeIssues{permission: true}
+	first := warning("1", "internal/fetch/fetch.go", "The retry loop has no backoff")
+	fingerprint := Fingerprint("zakna/no-mistakes", first)
+	store.filed["zakna/no-mistakes/"+fingerprint] = &db.DeferredFindingIssue{
+		IssueRepo: "zakna/no-mistakes", Fingerprint: fingerprint,
+		Outcome: db.DeferredIssueCreated, IssueURL: "https://github.com/zakna/no-mistakes/issues/19",
+	}
+	filer := &Filer{Store: store, Issues: issues, Impact: &fakeImpact{}}
+	req := request(first, func() types.Finding { finding := first; finding.ID = "2"; return finding }())
+	req.GateReason = "keep this issue visible in the next review"
+
+	for attempt := 0; attempt < 2; attempt++ {
+		results := filer.File(context.Background(), req)
+		if len(results) != 2 || results[0].Outcome != db.DeferredIssueSkipped || results[1].Outcome != db.DeferredIssueSkipped {
+			t.Fatalf("attempt %d duplicate results = %+v, want both rows to reuse the existing issue", attempt+1, results)
+		}
+	}
+	if issues.commentCalls != 1 || len(issues.comments) != 1 || !strings.Contains(issues.comments[0], req.GateReason) {
+		t.Fatalf("existing issue comments = %+v (calls %d), want one comment containing the approval reason", issues.comments, issues.commentCalls)
 	}
 }
 

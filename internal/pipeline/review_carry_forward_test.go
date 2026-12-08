@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -1321,7 +1322,8 @@ func TestExecutor_ReviewCarryForward_AnAnswerRoundCannotWithdrawTheOperatorsOwnF
 		},
 	}
 
-	exec := NewExecutor(database, p, nil, nil, []Step{step}, nil)
+	events := &eventCollector{}
+	exec := NewExecutor(database, p, nil, nil, []Step{step}, events.handler)
 	done, _ := startExecutor(t, exec, run, repo, workDir)
 
 	waitForStepStatus(t, database, run.ID, types.StepReview, types.StepStatusAwaitingApproval)
@@ -1357,6 +1359,7 @@ func TestExecutor_ReviewCarryForward_AnAnswerRoundCannotWithdrawTheOperatorsOwnF
 		t.Fatalf("fixture did not produce the operator-authored user-1 finding: %s", *steps[0].FindingsJSON)
 	}
 
+	gateEventStart := len(events.all())
 	if err := exec.Respond(types.StepReview, types.ActionAnswer, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1376,6 +1379,33 @@ func TestExecutor_ReviewCarryForward_AnAnswerRoundCannotWithdrawTheOperatorsOwnF
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	// The findings payload is written before the executor publishes the parked
+	// status, and a fix_review gate can retain that same status while the answer
+	// turn runs. Wait for the new step-completed gate event rather than accepting
+	// the stale status from the gate just answered.
+	gateDeadline := time.Now().Add(20 * time.Second)
+	for {
+		settled := false
+		for _, event := range events.all()[gateEventStart:] {
+			if event.Type == ipc.EventStepCompleted && event.StepName != nil && *event.StepName == types.StepReview && event.Status != nil &&
+				(*event.Status == string(types.StepStatusAwaitingApproval) || *event.Status == string(types.StepStatusFixReview)) {
+				settled = true
+				break
+			}
+		}
+		if settled {
+			break
+		}
+		if time.Now().After(gateDeadline) {
+			steps, err = database.GetStepsByRun(run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Fatalf("finalize turn findings were recorded but no new approval-gate event settled: %+v", steps)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
 	// Parsed, not substring-matched: an applied retraction records the id it
 	// removed on the round, so the id is present in the payload either way.
 	after, err := types.ParseFindingsJSON(*steps[0].FindingsJSON)

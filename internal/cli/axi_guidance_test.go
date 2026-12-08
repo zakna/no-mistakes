@@ -20,14 +20,16 @@ import (
 
 // canonicalStaleMonitorPhrases are the load-bearing claims of the corrected
 // "PR fell behind / conflicted after checks pass" guidance: the live CI monitor
-// auto-rebases and re-pushes such a PR, so the agent runs no command and never
-// hand-rebases, and `no-mistakes rerun` is only the dead-monitor recovery,
+// repairs linear branches by rebasing and merge branches by merging the base,
+// then re-pushes without agent action; `no-mistakes rerun` is only dead-monitor recovery,
 // subject to its clean caller-head check.
 var canonicalStaleMonitorPhrases = []string{
 	"never hand-rebase",
 	"revalidates from Review",
 	"cannot prove continuity with the reviewed head",
-	"re-pushes",
+	"merge commits",
+	"without revalidating",
+	"re-push",
 	"no-mistakes rerun",
 }
 
@@ -97,6 +99,45 @@ func TestStaleMonitorGuidance_SyncedAcrossSurfaces(t *testing.T) {
 // TestStaleMonitorGuidance_InChecksPassedOutput ensures the guidance reaches the
 // agent at its point of use: the `checks-passed` axi output, where the agent
 // decides what to do about the still-monitored PR.
+func TestCIConflictRepairDocsDistinguishMergeAndRebase(t *testing.T) {
+	files := map[string][]string{
+		filepath.Join("..", "..", "docs/src/content/docs/reference/repo-config.md"): {
+			"A CI merge-conflict repair is the exception: it rebases onto the base branch",
+			"Merge-conflict repairs always revalidate, under either setting.",
+		},
+		filepath.Join("..", "..", "docs/src/content/docs/concepts/pipeline.md"): {
+			"which is what a merge-conflict repair always does",
+		},
+		filepath.Join("..", "..", "docs/src/content/docs/guides/agents.md"): {
+			"when it sees an actual conflict it rebases onto the base",
+		},
+		filepath.Join("..", "..", "docs/src/content/docs/reference/cli.md"): {
+			"The monitor auto-rebases onto the base",
+		},
+		filepath.Join("..", "..", "docs/src/content/docs/reference/global-config.md"): {
+			"the CI auto-fix path rebases it, revalidates from Review",
+		},
+		filepath.Join("..", "..", ".agents/skills/branch-sync-and-push-safety/SKILL.md"): {
+			"ci_fix.go's merge-conflict repair still rebases and therefore still always revalidates",
+		},
+	}
+	for path, obsolete := range files {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		content := string(data)
+		for _, phrase := range obsolete {
+			if strings.Contains(content, phrase) {
+				t.Errorf("%s still contains obsolete CI repair guidance %q", path, phrase)
+			}
+		}
+		if !strings.Contains(content, "merge repair can be published without revalidating") {
+			t.Errorf("%s does not distinguish merge repair from rebase revalidation", path)
+		}
+	}
+}
+
 func TestStaleMonitorGuidance_InChecksPassedOutput(t *testing.T) {
 	run := &ipc.RunInfo{
 		ID:      "run-1",
