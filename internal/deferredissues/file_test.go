@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
@@ -536,6 +537,20 @@ func TestBody_RedactsHomePathsAndDisablesActiveReferences(t *testing.T) {
 	}
 	if !strings.Contains(body, "https://example.com/page#27") {
 		t.Fatalf("body damaged a URL fragment while disabling issue references: %q", body)
+	}
+}
+
+// Each case places a multi-byte rune across the 80-byte title bound.
+func TestTitle_TruncatesOnARuneBoundary(t *testing.T) {
+	for name, r := range map[string]string{"accented": "é", "cjk": "界", "emoji": "🙂"} {
+		prefix := strings.Repeat("a", 79)
+		title := Title(warning("1", "internal/a.go", prefix+r+" tail"))
+		if !utf8.ValidString(title) {
+			t.Errorf("%s: title is not valid UTF-8: %q", name, title)
+		}
+		if want := "[no-mistakes] warning: " + prefix + "..."; title != want {
+			t.Errorf("%s: title = %q, want %q", name, title, want)
+		}
 	}
 }
 

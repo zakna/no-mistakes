@@ -473,10 +473,6 @@ func TestCustomGateStep_CommandSeesBranchAndBase(t *testing.T) {
 	t.Parallel()
 	dir, baseSHA, headSHA := setupGitRepo(t)
 	sctx := newTestContext(t, &mockAgent{name: "mock"}, dir, baseSHA, headSHA, config.Commands{})
-	want, err := resolveBranchBaseSHA(sctx.Ctx, sctx, sctx.Run.BaseSHA, effectivePRBaseBranch(sctx))
-	if err != nil || want == "" {
-		t.Fatalf("resolve base = %q, %v", want, err)
-	}
 	step := &CustomGateStep{Gate: config.Gate{Name: "scan", After: types.StepTest, Command: gateTestCommand(
 		t,
 		dir,
@@ -491,7 +487,7 @@ func TestCustomGateStep_CommandSeesBranchAndBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Fields(string(got))
-	if len(lines) != 2 || lines[0] != sctx.Run.Branch || lines[1] != want {
-		t.Fatalf("gate env = %q, want branch %q base %q", got, sctx.Run.Branch, want)
+	if len(lines) != 2 || lines[0] != sctx.Run.Branch || lines[1] != baseSHA {
+		t.Fatalf("gate env = %q, want branch %q base %q", got, sctx.Run.Branch, baseSHA)
 	}
 }
