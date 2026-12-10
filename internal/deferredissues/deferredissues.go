@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/kunchenguid/no-mistakes/internal/safepath"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
@@ -115,7 +116,12 @@ func ImpactLabel(impact string) string {
 func Title(finding types.Finding) string {
 	text := strings.TrimSpace(strings.SplitN(normalizeSpaceKeepCase(finding.Description), ". ", 2)[0])
 	if len(text) > 80 {
-		text = strings.TrimSpace(text[:80]) + "..."
+		// Back up to a rune start so the cut never publishes invalid UTF-8.
+		cut := 80
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = strings.TrimSpace(text[:cut]) + "..."
 	}
 	severity := strings.ToLower(strings.TrimSpace(finding.Severity))
 	if severity == "" {
