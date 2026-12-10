@@ -111,13 +111,13 @@ func TestIssueCalls_RefuseAnEmptyTargetRepository(t *testing.T) {
 }
 
 func TestEnsureLabels_ExistingLabelIsSuccessAndIsNotOverwritten(t *testing.T) {
-	create := `gh label create defect --repo zakna/tracker --color d73a4a --description Reported by no-mistakes`
+	// The fake gh matches the exact argument list, so a call that added --force
+	// (overwriting a curated label) would be rejected and reported as missing.
 	host := issueTestHost(t, map[string]githubTestResponse{
-		create: {stderr: "HTTP 422: Validation Failed (label already exists)", code: 1},
+		`gh label create defect --repo zakna/tracker --color d73a4a --description Reported by no-mistakes`: {
+			stderr: "HTTP 422: Validation Failed (label already exists)", code: 1,
+		},
 	})
-	if strings.Contains(create, "--force") {
-		t.Fatal("gh label create must not use --force: it overwrites a curated label")
-	}
 
 	missing, err := host.EnsureLabels(context.Background(), "zakna/tracker",
 		[]scm.Label{{Name: "defect", Color: "d73a4a", Description: "Reported by no-mistakes"}})
